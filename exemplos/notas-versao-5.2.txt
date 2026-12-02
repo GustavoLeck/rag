@@ -1,0 +1,15 @@
+NexoERP — Notas da versão 5.2
+(Documento de exemplo, fictício, para testar o RAG.)
+
+Novidades
+- Emissão de NF-e em contingência offline com reenvio automático em até 7 dias.
+- Novo relatório de giro de estoque por curva ABC (Estoque > Relatórios > Curva ABC).
+- Integração com Pix: conciliação automática dos recebimentos no módulo Financeiro.
+
+Correções
+- Corrigido o erro E-4100 exibido indevidamente em transferências entre filiais.
+- A tela de cancelamento de NF-e agora valida o mínimo de 15 caracteres da justificativa.
+
+Mudanças importantes
+- O suporte ao PostgreSQL 13 foi encerrado. A versão mínima agora é a 15 (erro E-3010 em versões antigas).
+- O plano Básico passa a permitir até 5 usuários simultâneos; o plano Profissional, até 30.

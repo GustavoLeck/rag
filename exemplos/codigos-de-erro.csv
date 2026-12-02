@@ -1,0 +1,8 @@
+codigo,modulo,descricao,solucao
+E-1042,Fiscal,Certificado digital expirado,Instalar novo certificado A1 e selecioná-lo em Configurações > Certificados
+E-1050,Fiscal,Rejeição da SEFAZ por duplicidade de numeração,Conferir a série e o próximo número em Fiscal > Séries
+E-2001,Fiscal,Falha de conexão com a SEFAZ,Verificar internet e status da SEFAZ; se persistir ativar contingência
+E-3001,Instalação,Banco de dados PostgreSQL inacessível,Conferir host porta usuário e senha na string de conexão
+E-3010,Instalação,Versão do PostgreSQL não suportada,Atualizar para PostgreSQL 15 ou superior
+E-4100,Estoque,Saldo negativo não permitido,Ajustar o inventário ou habilitar saldo negativo em Estoque > Parâmetros
+E-5005,Financeiro,Conta bancária sem layout CNAB configurado,Configurar o layout em Financeiro > Bancos > Layouts

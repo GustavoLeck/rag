@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+*.egg-info/
+build/
+dist/
+
+# Configuração local (segredos)
+.env
+
+# Documentos reais da empresa (ingeridos localmente)
+documentos/*
+!documentos/.gitkeep
+
+# Editor / SO
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store

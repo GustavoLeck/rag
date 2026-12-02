@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <title>FAQ Fiscal — NexoERP</title>
+</head>
+<body>
+  <h1>Perguntas frequentes — Módulo Fiscal</h1>
+  <p><em>Documento de exemplo (fictício) para testar o RAG.</em></p>
+
+  <h2>Como emitir uma NF-e?</h2>
+  <p>Acesse <strong>Fiscal &gt; Notas &gt; Nova NF-e</strong>, selecione o cliente, inclua os itens e clique em
+     <strong>Transmitir</strong>. A nota é assinada com o certificado digital configurado em
+     <strong>Configurações &gt; Certificados</strong>.</p>
+
+  <h2>A nota foi rejeitada com o erro E-1042. O que fazer?</h2>
+  <p>O erro E-1042 indica que o certificado digital está vencido. Instale o novo certificado A1 e selecione-o em
+     <strong>Configurações &gt; Certificados &gt; Certificado padrão</strong>. Depois, reabra a nota e transmita novamente.
+     Notas já autorizadas não são afetadas.</p>
+
+  <h2>Como cancelar uma NF-e?</h2>
+  <p>Em <strong>Fiscal &gt; Notas</strong>, localize a nota, clique em <strong>Ações &gt; Cancelar</strong> e informe a
+     justificativa (mínimo de 15 caracteres). O cancelamento só é permitido em até 24 horas após a autorização.
+     Depois desse prazo, é preciso emitir uma nota de devolução.</p>
+
+  <h2>Posso emitir notas sem internet?</h2>
+  <p>Sim, em contingência. Ative em <strong>Fiscal &gt; Contingência &gt; Ativar modo offline</strong>. As notas ficam
+     com status <em>Pendente de envio</em> e são transmitidas automaticamente quando a conexão voltar, em até 7 dias.</p>
+</body>
+</html>

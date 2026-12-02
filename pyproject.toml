@@ -1,0 +1,34 @@
+[project]
+name = "ragdocs"
+version = "0.1.0"
+description = "RAG de documentação de suporte: ingestão de qualquer arquivo em PostgreSQL + pgvector e agente HTTP com Claude."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "psycopg[binary,pool]>=3.2",
+    "markitdown[pdf,docx,pptx,xlsx,xls,outlook]>=0.1.1",
+    "httpx>=0.27",
+    "anthropic>=1.0",
+    "typer>=0.12",
+    "pydantic-settings>=2.4",
+    "fastapi>=0.115",
+    "uvicorn>=0.30",
+    "python-multipart>=0.0.9",
+]
+
+[project.scripts]
+ragdocs = "ragdocs.cli:app"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/ragdocs"]
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

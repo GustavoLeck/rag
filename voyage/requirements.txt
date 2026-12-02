@@ -1,0 +1,6 @@
+# O torch (CPU) é instalado antes, no Dockerfile, a partir do índice CPU do PyTorch.
+sentence-transformers>=5.1
+transformers>=4.56
+numpy>=1.26
+fastapi>=0.115
+uvicorn>=0.30

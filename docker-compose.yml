@@ -1,0 +1,53 @@
+name: ragdocs
+
+# Dois serviços:
+#   voyage -> serviço de embedding (pasta voyage/, modelo aberto voyage-4-nano rodando local)
+#   app    -> API do agente (Claude) + CLI de ingestão; conecta no Postgres pela rede postgreNet
+services:
+  voyage:
+    build: ./voyage
+    image: ragdocs-voyage
+    container_name: ragdocs-voyage
+    restart: unless-stopped
+    environment:
+      MODEL_ID: ${VOYAGE_MODEL_ID:-voyageai/voyage-4-nano}
+      # Commit fixo do modelo no Hugging Face (o modelo executa código remoto: trust_remote_code).
+      MODEL_REVISION: ${VOYAGE_MODEL_REVISION:-587d8d6dcaec029a9779c2098d6af020e4a07c01}
+      MAX_SEQ_LENGTH: ${VOYAGE_MAX_SEQ_LENGTH:-2048}
+    volumes:
+      - voyage-models:/models
+    ports:
+      - "127.0.0.1:8001:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=5)"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      start_period: 15m
+
+  app:
+    build: .
+    image: ragdocs-app
+    container_name: ragdocs-app
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      EMBEDDINGS_URL: http://voyage:8000
+    depends_on:
+      voyage:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - ./documentos:/documentos
+      - ./exemplos:/exemplos:ro
+    networks:
+      - default
+      - postgreNet
+
+networks:
+  postgreNet:
+    external: true
+
+volumes:
+  voyage-models:
