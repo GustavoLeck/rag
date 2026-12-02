@@ -6,7 +6,7 @@ import httpx
 import pytest
 
 from ragdocs import agent as agent_module
-from ragdocs.agent import TOOL_NAME, Agent, LLMUnavailableError, _history_for_model
+from ragdocs.agent import TOOL_NAME, Agent, LLMUnavailableError, _history_for_model, _initial_query
 from ragdocs.search import SearchHit
 
 HIT = SearchHit(
@@ -131,3 +131,29 @@ def test_history_keeps_only_questions_and_answers():
         {"role": "user", "content": "Pergunta 1"},
         {"role": "assistant", "content": "Resposta 1"},
     ]
+
+
+def test_follow_up_search_includes_previous_question(env, monkeypatch):
+    _, searches = env
+    history = [
+        {"role": "user", "content": "Quantos dias de férias posso vender?"},
+        {"role": "assistant", "content": "", "tool_calls": [{}]},
+        {"role": "tool", "tool_name": TOOL_NAME, "content": "trechos"},
+        {"role": "assistant", "content": "Até 10 dias."},
+    ]
+    monkeypatch.setattr(Agent, "_load_history", lambda self, cid: ("conv-9", history, len(history)))
+    fake = FakeOllama((200, _reply("Até 15 dias antes do fim do período aquisitivo.")))
+    answer = Agent(embedder=None, http=fake.client()).ask("E até quando preciso pedir?", conversa_id="conv-9")
+
+    expected = "Quantos dias de férias posso vender? E até quando preciso pedir?"
+    assert searches == [expected]
+    assert answer.buscas == [expected]
+    sent = fake.requests[0]["messages"]
+    # histórico enxuto (pergunta e resposta anteriores) + pergunta atual + busca inicial com contexto
+    assert [m["role"] for m in sent] == ["system", "user", "assistant", "user", "assistant", "tool"]
+    assert sent[3]["content"] == "E até quando preciso pedir?"
+    assert sent[4]["tool_calls"][0]["function"]["arguments"] == {"consulta": expected}
+
+
+def test_initial_query_without_history():
+    assert _initial_query([], "Como funciona?") == "Como funciona?"

@@ -5,7 +5,8 @@ Serve para qualquer assunto: o agente se especializa no que foi enviado para a b
 Caminho de uma pergunta (Agent.ask):
 1. carrega o histórico da conversa (conversa_id) do Postgres;
 2. monta o prompt: regras gerais + lista dos documentos da base;
-3. faz a busca inicial com a própria pergunta (embedding + pgvector + full-text);
+3. faz a busca inicial com a própria pergunta (embedding + pgvector + full-text); numa
+   continuação da conversa, a pergunta anterior entra junto na busca;
 4. chama o modelo no Ollama; se ele pedir outra busca (ferramenta buscar_na_base),
    busca e chama de novo, até OLLAMA_MAX_TOOL_ROUNDS vezes;
 5. grava o turno no Postgres e devolve a resposta com as fontes.
@@ -73,6 +74,8 @@ para comparações, explicação direta para conceitos. Use os termos do própri
 - No fim, cite apenas os documentos que você realmente usou, numa única linha, sem links: \
 Fontes: título do documento — seção; título do documento — seção. Se não usou nenhum, não escreva \
 a linha de fontes.
+- Numa conversa, perguntas curtas de continuação ("e até quando?", "e quanto custa?") se referem ao \
+assunto da pergunta anterior: responda sobre esse mesmo assunto.
 - Responda no idioma em que a pessoa escreveu.
 - Cumprimentos e agradecimentos podem ser respondidos sem busca. Se perguntarem sobre o que você \
 sabe falar, responda com base na lista de material abaixo.
@@ -172,6 +175,15 @@ def _parse_arguments(raw: Any) -> dict:
         except json.JSONDecodeError:
             return {"consulta": raw}
     return {}
+
+
+def _initial_query(history: list[dict], pergunta: str) -> str:
+    """Consulta da busca inicial. Numa continuação ("E até quando preciso pedir?"), a pergunta
+    sozinha é vaga: junta a pergunta anterior da conversa para a busca achar o assunto certo."""
+    previous = next(
+        (m["content"] for m in reversed(history) if m.get("role") == "user" and m.get("content")), None
+    )
+    return f"{previous} {pergunta}" if previous else pergunta
 
 
 def _history_for_model(history: list[dict]) -> list[dict]:
@@ -308,14 +320,15 @@ class Agent:
         conversa_id, history, next_seq = self._load_history(conversa_id)
         system = self._system_prompt(collection)
         fontes: dict[int, SearchHit] = {}
-        buscas = [pergunta]
+        consulta = _initial_query(history, pergunta)
+        buscas = [consulta]
         uso = {"input_tokens": 0, "output_tokens": 0}
 
         # Busca inicial obrigatória, registrada como uma chamada de ferramenta já respondida.
         new_messages: list[dict] = [
             {"role": "user", "content": pergunta},
-            {"role": "assistant", "content": "", "tool_calls": [_tool_call(pergunta)]},
-            {"role": "tool", "tool_name": TOOL_NAME, "content": self._run_search(pergunta, collection, fontes)},
+            {"role": "assistant", "content": "", "tool_calls": [_tool_call(consulta)]},
+            {"role": "tool", "tool_name": TOOL_NAME, "content": self._run_search(consulta, collection, fontes)},
         ]
         messages = _history_for_model(history) + list(new_messages)
 
