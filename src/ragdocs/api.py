@@ -72,8 +72,15 @@ Protected = [Depends(require_api_key)]
 
 # ---------------------------------------------------------------------------- modelos
 class PerguntaIn(BaseModel):
+    """Para começar uma conversa, envie só a pergunta. A resposta traz o conversa_id:
+    envie-o junto nas próximas perguntas para continuar a mesma conversa."""
+
+    model_config = {"json_schema_extra": {"examples": [{"pergunta": "Sobre o que você sabe falar?"}]}}
+
     pergunta: str = Field(min_length=1, max_length=8000)
-    conversa_id: UUID | None = Field(None, description="Continua uma conversa anterior.")
+    conversa_id: UUID | None = Field(
+        None, description="Opcional: o conversa_id devolvido numa resposta anterior, para continuar a conversa."
+    )
 
 
 class Fonte(BaseModel):
@@ -97,6 +104,8 @@ class PerguntaOut(BaseModel):
 
 
 class BuscaIn(BaseModel):
+    model_config = {"json_schema_extra": {"examples": [{"consulta": "pontos de vida do guerreiro", "limite": 6}]}}
+
     consulta: str = Field(min_length=1, max_length=2000)
     limite: int = Field(6, ge=1, le=50)
 
@@ -131,7 +140,10 @@ def perguntar(body: PerguntaIn) -> PerguntaOut:
     try:
         answer = agent.ask(body.pergunta, conversa_id=str(body.conversa_id) if body.conversa_id else None)
     except ConversationNotFound:
-        raise HTTPException(status_code=404, detail="conversa_id não encontrado.")
+        raise HTTPException(
+            status_code=404,
+            detail="conversa_id não encontrado. Para começar uma conversa nova, envie a pergunta sem conversa_id.",
+        )
     except LLMUnavailableError as exc:
         raise HTTPException(status_code=503, detail=str(exc))
     except EmbeddingServiceError as exc:
