@@ -4,4 +4,4 @@
 .pytest_cache
 **/__pycache__
 documentos
-voyage
+embedding/service

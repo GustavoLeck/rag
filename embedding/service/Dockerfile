@@ -1,4 +1,4 @@
-# Serviço de embedding: voyage-4-nano rodando localmente (CPU).
+# Serviço de embedding do módulo embedding/ (provedor "service"): voyage-4-nano na CPU.
 FROM python:3.12-slim
 
 ENV PYTHONUNBUFFERED=1 \

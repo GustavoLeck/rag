@@ -17,6 +17,8 @@ from typing import Any
 
 import httpx
 
+from embedding import EmbeddingClient
+
 from .agent import (
     SYSTEM_PROMPT,
     TOOL_DESCRIPTION,
@@ -27,7 +29,6 @@ from .agent import (
     LLMUnavailableError,
     sources_payload,
 )
-from .embeddings import EmbeddingClient
 from .search import SearchHit
 
 log = logging.getLogger(__name__)

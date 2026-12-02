@@ -17,9 +17,10 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any
 
+from embedding import EmbeddingClient
+
 from .config import get_settings
 from .db import connection
-from .embeddings import EmbeddingClient
 from .search import SearchHit, hybrid_search
 
 log = logging.getLogger(__name__)

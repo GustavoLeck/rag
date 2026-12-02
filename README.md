@@ -12,7 +12,7 @@ local e gratuito via **Ollama** (padrão) ou o **Claude** pela API paga da Anthr
  extração para Markdown (markitdown) ─► chunks por seção/título ─► Postgres (status: pendente)
         │
         ▼  estágio 2 — embedding (ragdocs embed)
- voyage-4-nano no Ollama (GPU) ou no serviço voyage/ (CPU) ─► vetores 1024d ─► pgvector (status: pronto)
+ módulo embedding/: voyage-4-nano no Ollama (GPU) ou no serviço (CPU) ─► vetores 1024d ─► pgvector (status: pronto)
         │
         ▼  consulta
  POST /v1/perguntas ─► LLM (Ollama qwen3:8b ou Claude) ─► ferramenta buscar_documentacao
@@ -26,22 +26,30 @@ local e gratuito via **Ollama** (padrão) ou o **Claude** pela API paga da Anthr
 | `src/ragdocs/` (container `ragdocs-app`) | CLI de ingestão e API do agente (FastAPI). |
 | Postgres (`postgres-db`, rede `postgreNet`) | Banco `rag`, com a extensão `vector`. |
 | Ollama (instalado no Windows) | Roda os dois modelos na GPU: o embedding **voyage-4-nano** (Voyage AI / MongoDB, Apache-2.0, versão GGUF) e o LLM do agente (`qwen3:8b`). O container acessa via `host.docker.internal:11434`. |
-| `voyage/` (container `ragdocs-voyage`, opcional) | Alternativa de embedding na CPU: o mesmo voyage-4-nano com sentence-transformers (`POST /embed`, `GET /health`). Só sobe com o profile `voyage`. |
+| `embedding/` | Módulo de embedding: clientes do Ollama e do serviço, configuração própria e o serviço opcional. Veja [embedding/README.md](embedding/README.md). |
+| `embedding/service/` (container `ragdocs-embedding`, opcional) | Alternativa de embedding na CPU: o mesmo voyage-4-nano com sentence-transformers (`POST /embed`, `GET /health`). Só sobe com o profile `embedding`. |
 
 Estrutura do código:
 
 ```
-voyage/app.py            serviço de embedding (sentence-transformers, prompts de query/documento, Matryoshka)
-src/ragdocs/extract.py   arquivo -> Markdown
-src/ragdocs/chunking.py  Markdown -> trechos (títulos, tabelas, código, overlap)
-src/ragdocs/embeddings.py   clientes de embedding (Ollama ou serviço voyage/)
-src/ragdocs/pipeline.py  estágios de ingestão e de embedding, reembed, prune
-src/ragdocs/search.py    busca híbrida (pgvector + full-text 'portuguese', fusão RRF)
-src/ragdocs/agent.py     base do agente (histórico, busca) + agente Claude
-src/ragdocs/ollama_agent.py  agente com modelo local via Ollama
-src/ragdocs/api.py       API HTTP
-src/ragdocs/cli.py       comandos ragdocs ...
-src/ragdocs/schema.sql   tabelas documents, chunks, conversations...
+embedding/                    módulo de embedding (texto -> vetor)
+  __init__.py                 make_embedder() escolhe o provedor por EMBEDDING_PROVIDER
+  config.py                   configurações do módulo (EMBEDDING_*, OLLAMA_EMBEDDING_*)
+  base.py                     interface comum: lotes, validação, novas tentativas
+  ollama.py                   provedor "ollama": voyage-4-nano GGUF no Ollama (GPU)
+  service_client.py           provedor "service": cliente do serviço abaixo
+  service/                    serviço HTTP opcional (CPU), com imagem Docker própria
+    app.py                    FastAPI + sentence-transformers (prompts de query/documento, Matryoshka)
+src/ragdocs/                  ingestão + agente
+  extract.py                  arquivo -> Markdown
+  chunking.py                 Markdown -> trechos (títulos, tabelas, código, overlap)
+  pipeline.py                 estágios de ingestão e de embedding, reembed, prune
+  search.py                   busca híbrida (pgvector + full-text 'portuguese', fusão RRF)
+  agent.py                    base do agente (histórico, busca) + agente Claude
+  ollama_agent.py             agente com modelo local via Ollama
+  api.py                      API HTTP
+  cli.py                      comandos ragdocs ...
+  schema.sql                  tabelas documents, chunks, conversations...
 ```
 
 ## Pré-requisitos
@@ -84,7 +92,7 @@ Principais variáveis:
 | `OLLAMA_THINK` | `false` | `true` liga o raciocínio do modelo: respostas melhores, porém mais lentas |
 | `OLLAMA_MAX_TOOL_ROUNDS` | `2` | Buscas extras que o modelo pode fazer além da busca inicial |
 | `ANTHROPIC_API_KEY` | — | Chave da API do Claude (só com `LLM_PROVIDER=anthropic`) |
-| `EMBEDDING_PROVIDER` | `ollama` | `ollama` (voyage-4-nano no Ollama, GPU) ou `voyage` (serviço `voyage/`, CPU). Ao trocar, rode `reembed` |
+| `EMBEDDING_PROVIDER` | `ollama` | `ollama` (voyage-4-nano no Ollama, GPU) ou `service` (serviço `embedding/service`, CPU). Ao trocar, rode `reembed` |
 | `OLLAMA_EMBEDDING_MODEL` | `hf.co/MongoDB/voyage-4-nano-GGUF:Q8_0` | Modelo de embedding no Ollama |
 | `OLLAMA_EMBEDDING_NUM_GPU` | vazio | `0` roda o embedding na CPU e deixa a GPU só para o LLM |
 | `EMBEDDING_DIM` | `1024` | 256, 512 ou 1024 (o modelo gera 2048; cortamos via Matryoshka, porque o HNSW aceita até 2000) |
@@ -92,7 +100,7 @@ Principais variáveis:
 | `TEXT_SEARCH_CONFIG` | `portuguese` | Dicionário do full-text do Postgres |
 | `CLAUDE_MODEL` / `CLAUDE_EFFORT` | `claude-opus-5-5` / `medium` | Modelo e esforço do agente Claude |
 | `API_KEY` | vazio | Se definida, a API exige o header `X-API-Key` |
-| `VOYAGE_MODEL_REVISION` | commit fixo | Revisão do modelo no Hugging Face (o modelo usa `trust_remote_code`) |
+| `EMBEDDING_SERVICE_MODEL_REVISION` | commit fixo | Revisão do modelo no Hugging Face usada pelo serviço da CPU (o modelo usa `trust_remote_code`) |
 
 ## Subindo
 
@@ -103,9 +111,9 @@ docker compose up -d --build
 Com `EMBEDDING_PROVIDER=ollama` (padrão), só o container `app` sobe. A primeira chamada ao voyage-4-nano no
 Ollama pode levar alguns minutos enquanto ele prepara a GPU; depois, cada lote leva décimos de segundo.
 
-Para usar o serviço `voyage/` na CPU: `EMBEDDING_PROVIDER=voyage` e `COMPOSE_PROFILES=voyage` no `.env`,
+Para usar o serviço `embedding/service` na CPU: `EMBEDDING_PROVIDER=service` e `COMPOSE_PROFILES=embedding` no `.env`,
 depois `docker compose up -d --build` e `docker compose run --rm app reembed`. Na primeira subida ele baixa o
-modelo (~700 MB) para o volume `voyage-models`.
+modelo (~700 MB) para o volume `embedding-models`.
 
 ```powershell
 docker compose run --rm app init

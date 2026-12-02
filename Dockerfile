@@ -16,6 +16,7 @@ COPY pyproject.toml uv.lock README.md ./
 RUN uv sync --frozen --no-install-project
 
 COPY src ./src
+COPY embedding ./embedding
 COPY tests ./tests
 RUN uv sync --frozen
 

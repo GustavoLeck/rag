@@ -1,10 +1,10 @@
 name: ragdocs
 
 # Serviços:
-#   app    -> API do agente + CLI de ingestão; conecta no Postgres pela rede postgreNet
-#             e no Ollama do Windows (embedding voyage-4-nano + LLM do agente)
-#   voyage -> OPCIONAL: serviço de embedding na CPU (pasta voyage/). Só sobe com o profile
-#             "voyage" (COMPOSE_PROFILES=voyage) e é usado com EMBEDDING_PROVIDER=voyage.
+#   app       -> API do agente + CLI de ingestão; conecta no Postgres pela rede postgreNet
+#                e no Ollama do Windows (embedding voyage-4-nano + LLM do agente)
+#   embedding -> OPCIONAL: serviço de embedding na CPU (pasta embedding/service). Só sobe com o
+#                profile "embedding" (COMPOSE_PROFILES=embedding) e é usado com EMBEDDING_PROVIDER=service.
 services:
   app:
     build: .
@@ -13,15 +13,15 @@ services:
     restart: unless-stopped
     env_file: .env
     environment:
-      EMBEDDINGS_URL: http://voyage:8000
+      EMBEDDING_SERVICE_URL: http://embedding:8000
       # Ollama instalado no Windows (host). Dentro do container, o host é host.docker.internal.
       OLLAMA_URL: ${OLLAMA_URL_DOCKER:-http://host.docker.internal:11434}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     depends_on:
-      voyage:
+      embedding:
         condition: service_healthy
-        required: false  # só espera o voyage quando o profile "voyage" está ativo
+        required: false  # só espera o serviço quando o profile "embedding" está ativo
     ports:
       - "127.0.0.1:8000:8000"
     volumes:
@@ -31,19 +31,19 @@ services:
       - default
       - postgreNet
 
-  voyage:
-    profiles: ["voyage"]
-    build: ./voyage
-    image: ragdocs-voyage
-    container_name: ragdocs-voyage
+  embedding:
+    profiles: ["embedding"]
+    build: ./embedding/service
+    image: ragdocs-embedding
+    container_name: ragdocs-embedding
     restart: unless-stopped
     environment:
-      MODEL_ID: ${VOYAGE_MODEL_ID:-voyageai/voyage-4-nano}
+      MODEL_ID: ${EMBEDDING_SERVICE_MODEL_ID:-voyageai/voyage-4-nano}
       # Commit fixo do modelo no Hugging Face (o modelo executa código remoto: trust_remote_code).
-      MODEL_REVISION: ${VOYAGE_MODEL_REVISION:-587d8d6dcaec029a9779c2098d6af020e4a07c01}
-      MAX_SEQ_LENGTH: ${VOYAGE_MAX_SEQ_LENGTH:-2048}
+      MODEL_REVISION: ${EMBEDDING_SERVICE_MODEL_REVISION:-587d8d6dcaec029a9779c2098d6af020e4a07c01}
+      MAX_SEQ_LENGTH: ${EMBEDDING_SERVICE_MAX_SEQ_LENGTH:-2048}
     volumes:
-      - voyage-models:/models
+      - embedding-models:/models
     ports:
       - "127.0.0.1:8001:8000"
     healthcheck:
@@ -58,4 +58,4 @@ networks:
     external: true
 
 volumes:
-  voyage-models:
+  embedding-models:

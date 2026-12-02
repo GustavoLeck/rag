@@ -1,7 +1,7 @@
 """Pipeline em estágios: (1) ingestão = extração + chunking; (2) embedding.
 
 O estágio 1 grava documentos e trechos sem vetor (status 'pendente').
-O estágio 2 busca trechos com embedding NULL, gera os vetores no serviço voyage/
+O estágio 2 busca trechos com embedding NULL, gera os vetores com o módulo embedding/
 e grava. Se o serviço cair no meio, nada se perde: basta rodar o embedding de novo.
 """
 
@@ -16,10 +16,11 @@ from pathlib import Path
 
 import psycopg
 
+from embedding import EmbeddingClient, get_embedding_settings, make_embedder
+
 from .chunking import chunk_markdown
 from .config import get_settings
 from .db import check_embedding_config, connection, set_config, to_pgvector
-from .embeddings import EmbeddingClient, make_embedder
 from .extract import ExtractionError, extract
 
 log = logging.getLogger(__name__)
@@ -288,14 +289,14 @@ def reembed_all(client: EmbeddingClient | None = None) -> EmbedReport:
         with connection() as conn:
             conn.execute("DROP INDEX IF EXISTS chunks_embedding_hnsw")
             conn.execute(
-                f"ALTER TABLE chunks ALTER COLUMN embedding TYPE vector({int(settings.embedding_dim)}) USING NULL"
+                f"ALTER TABLE chunks ALTER COLUMN embedding TYPE vector({int(get_embedding_settings().embedding_dim)}) USING NULL"
             )
             conn.execute("UPDATE chunks SET embedded_at = NULL")
             conn.execute("UPDATE documents SET status = 'pendente', updated_at = now() WHERE status = 'pronto'")
             conn.execute(
                 "CREATE INDEX chunks_embedding_hnsw ON chunks USING hnsw (embedding vector_cosine_ops)"
             )
-            set_config(conn, "embedding_dim", str(settings.embedding_dim))
+            set_config(conn, "embedding_dim", str(get_embedding_settings().embedding_dim))
             set_config(conn, "embedding_model", client.model)
         return embed_pending(client)
     finally:

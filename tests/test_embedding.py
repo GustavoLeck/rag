@@ -1,4 +1,4 @@
-"""Testes dos clientes de embedding com servidores HTTP falsos."""
+"""Testes do módulo embedding (clientes Ollama e serviço HTTP) com servidores falsos."""
 
 import json
 import unicodedata
@@ -6,10 +6,10 @@ import unicodedata
 import httpx
 import pytest
 
-from ragdocs.embeddings import (
+from embedding import (
     EmbeddingServiceError,
     OllamaEmbedder,
-    VoyageServiceEmbedder,
+    ServiceEmbedder,
     make_embedder,
 )
 
@@ -80,21 +80,21 @@ def test_wrong_dimension_is_rejected():
         embedder.embed_query("oi")
 
 
-def test_voyage_service_embedder():
+def test_service_embedder():
     def handler(request):
         body = json.loads(request.content)
         assert body["tipo"] == "query" and body["dimensao"] == 1024
         return httpx.Response(200, json={"embeddings": [[0.2] * 1024], "modelo": "voyageai/voyage-4-nano"})
 
-    embedder = _attach(VoyageServiceEmbedder(base_url="http://voyage:8000"), handler)
+    embedder = _attach(ServiceEmbedder(base_url="http://embedding:8000"), handler)
     assert len(embedder.embed_query("oi")) == 1024
     assert embedder.model == "voyageai/voyage-4-nano"
 
 
 def test_factory_follows_setting(monkeypatch):
-    from ragdocs.config import get_settings
+    from embedding import get_embedding_settings
 
-    monkeypatch.setattr(get_settings(), "embedding_provider", "voyage")
-    assert isinstance(make_embedder(), VoyageServiceEmbedder)
-    monkeypatch.setattr(get_settings(), "embedding_provider", "ollama")
+    monkeypatch.setattr(get_embedding_settings(), "embedding_provider", "service")
+    assert isinstance(make_embedder(), ServiceEmbedder)
+    monkeypatch.setattr(get_embedding_settings(), "embedding_provider", "ollama")
     assert isinstance(make_embedder(), OllamaEmbedder)

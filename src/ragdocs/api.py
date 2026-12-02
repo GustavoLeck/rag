@@ -17,6 +17,8 @@ import anthropic
 from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, Header, HTTPException, Query, UploadFile
 from pydantic import BaseModel, Field
 
+from embedding import EmbeddingServiceError, make_embedder
+
 from .agent import (
     AgentConfigError,
     BaseAgent,
@@ -27,7 +29,6 @@ from .agent import (
 )
 from .config import get_settings
 from .db import SchemaMismatchError, check_embedding_config, close_pool, connection, init_schema
-from .embeddings import EmbeddingServiceError, make_embedder
 from .pipeline import delete_document, embed_pending, ingest_file
 from .search import hybrid_search
 

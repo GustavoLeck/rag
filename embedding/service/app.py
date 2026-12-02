@@ -1,7 +1,7 @@
-"""Serviço de embedding com o modelo aberto voyage-4-nano (Voyage AI / MongoDB).
+"""Serviço de embedding (provedor "service"): modelo aberto voyage-4-nano (Voyage AI / MongoDB) na CPU.
 
-Roda o modelo localmente (CPU por padrão) e expõe uma API HTTP simples, usada
-pelo pipeline de ingestão e pelo agente:
+Parte do módulo embedding/. Roda o modelo localmente e expõe uma API HTTP simples, usada
+pelo cliente embedding/service_client.py (ingestão e agente) quando EMBEDDING_PROVIDER=service:
 
     POST /embed   {"textos": [...], "tipo": "document" | "query", "dimensao": 1024}
     GET  /health
@@ -37,7 +37,7 @@ ALLOWED_DIMS = (256, 512, 1024, 2048)
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 for _noisy in ("httpx", "httpx2", "httpcore", "huggingface_hub"):
     logging.getLogger(_noisy).setLevel(logging.WARNING)
-log = logging.getLogger("voyage")
+log = logging.getLogger("embedding.service")
 
 _state: dict = {}
 _lock = threading.Lock()  # o modelo processa um lote por vez; o torch já paraleliza internamente
@@ -71,7 +71,7 @@ async def lifespan(_: FastAPI):
     _state.clear()
 
 
-app = FastAPI(title="voyage-embeddings", version="0.1.0", lifespan=lifespan)
+app = FastAPI(title="ragdocs-embedding-service", version="0.1.0", lifespan=lifespan)
 
 
 class EmbedRequest(BaseModel):

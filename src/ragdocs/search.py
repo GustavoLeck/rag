@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 
+from embedding import EmbeddingClient
+
 from .config import get_settings
 from .db import connection, to_pgvector
-from .embeddings import EmbeddingClient
 
 _RRF_K = 60
 
