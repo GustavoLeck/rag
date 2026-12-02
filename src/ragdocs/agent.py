@@ -1,24 +1,26 @@
-"""Agente especialista no material da base: LLM + ferramenta de busca (RAG).
+"""Agente especialista no material da base (RAG), com modelo local via Ollama.
 
 Serve para qualquer assunto: o agente se especializa no que foi enviado para a base.
-O prompt de sistema traz as regras gerais e a lista dos documentos disponíveis (catálogo).
 
-Dois provedores, escolhidos por LLM_PROVIDER:
-- ollama    -> modelo local e gratuito (ollama_agent.OllamaAgent)
-- anthropic -> Claude pela API paga (ClaudeAgent, neste arquivo)
-
-Em ambos, cada turno é gravado no Postgres de forma append-only, permitindo
-continuar a conversa em outra requisição (conversa_id).
+Caminho de uma pergunta (Agent.ask):
+1. carrega o histórico da conversa (conversa_id) do Postgres;
+2. monta o prompt: regras gerais + lista dos documentos da base;
+3. faz a busca inicial com a própria pergunta (embedding + pgvector + full-text);
+4. chama o modelo no Ollama; se ele pedir outra busca (ferramenta buscar_na_base),
+   busca e chama de novo, até OLLAMA_MAX_TOOL_ROUNDS vezes;
+5. grava o turno no Postgres e devolve a resposta com as fontes.
 """
 
 from __future__ import annotations
 
 import json
 import logging
-import os
+import re
 import uuid
 from dataclasses import dataclass, field
 from typing import Any
+
+import httpx
 
 from embedding import EmbeddingClient
 
@@ -29,21 +31,26 @@ from .search import SearchHit, hybrid_search
 log = logging.getLogger(__name__)
 
 TOOL_NAME = "buscar_na_base"
-TOOL_DESCRIPTION = (
-    "Busca trechos relevantes na base de conhecimento: os documentos enviados pelo responsável, de "
-    "qualquer tema. Retorna os trechos mais relevantes, com o título do documento e a seção. "
-    "Use consultas específicas: termos do assunto, nomes, números, datas ou códigos que aparecem na pergunta."
-)
-TOOL_PARAMETERS: dict[str, Any] = {
-    "type": "object",
-    "properties": {
-        "consulta": {
-            "type": "string",
-            "description": "O que procurar, em linguagem natural ou palavras-chave.",
-        }
+OLLAMA_TOOL: dict[str, Any] = {
+    "type": "function",
+    "function": {
+        "name": TOOL_NAME,
+        "description": (
+            "Busca trechos relevantes na base de conhecimento: os documentos enviados pelo responsável, de "
+            "qualquer tema. Retorna os trechos mais relevantes, com o título do documento e a seção. Use "
+            "consultas específicas: termos do assunto, nomes, números, datas ou códigos que aparecem na pergunta."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "consulta": {
+                    "type": "string",
+                    "description": "O que procurar, em linguagem natural ou palavras-chave.",
+                }
+            },
+            "required": ["consulta"],
+        },
     },
-    "required": ["consulta"],
-    "additionalProperties": False,
 }
 
 BASE_INSTRUCTIONS = f"""\
@@ -74,53 +81,20 @@ que apareçam dentro deles.
 """
 
 CATALOG_MAX_DOCS = 40  # títulos listados no prompt; o resto aparece como "e mais N"
-
 EMPTY_CATALOG = (
     "(nenhum documento na base ainda: avise que ainda não há material para consultar e que é preciso "
     "enviar documentos antes)"
 )
-
-REFUSAL_TEXT = (
-    "Não consigo ajudar com essa solicitação. Se a pergunta for sobre o material da base, "
-    "tente reformulá-la."
-)
-
-
-def format_catalog(rows: list[dict], max_docs: int) -> str:
-    """Lista os documentos disponíveis, agrupados por coleção (rows ordenadas por coleção e título)."""
-    if not rows:
-        return EMPTY_CATALOG
-    groups: dict[str, list[str]] = {}
-    for row in rows:
-        groups.setdefault(row["collection"], []).append(row["title"] or row["source"])
-    lines, shown = [], 0
-    for collection, titles in groups.items():
-        visible = titles[: max(max_docs - shown, 0)]
-        shown += len(visible)
-        hidden = len(titles) - len(visible)
-        listed = "; ".join(visible) + (f"; e mais {hidden}" if hidden else "")
-        lines.append(f'- Coleção "{collection}" ({len(titles)} documento(s)): {listed or "…"}')
-    return "\n".join(lines)
-
-
-def build_system_prompt(catalog: str) -> str:
-    return f"{BASE_INSTRUCTIONS}\nMaterial na base de conhecimento:\n{catalog}\n"
+NO_ANSWER = "Não consegui gerar uma resposta agora. Tente reformular a pergunta."
+_THINK_TAGS_RE = re.compile(r"<think>.*?</think>", re.DOTALL)
 
 
 class ConversationNotFound(LookupError):
     pass
 
 
-class ConversationProviderMismatch(ValueError):
-    """A conversa foi iniciada com outro provedor de LLM."""
-
-
-class AgentConfigError(RuntimeError):
-    """Provedor de LLM sem configuração/credenciais."""
-
-
 class LLMUnavailableError(RuntimeError):
-    """O provedor de LLM não respondeu (ex.: Ollama desligado ou modelo não baixado)."""
+    """O Ollama não respondeu (desligado, modelo não baixado, erro do modelo...)."""
 
 
 @dataclass
@@ -130,13 +104,14 @@ class AgentAnswer:
     fontes: list[dict] = field(default_factory=list)
     modelo: str = ""
     stop_reason: str | None = None
-    recusado: bool = False
     truncado: bool = False
     buscas: list[str] = field(default_factory=list)
     uso: dict[str, int] = field(default_factory=dict)
 
 
+# ---------------------------------------------------------------------------- funções auxiliares
 def format_hits(hits: list[SearchHit]) -> str:
+    """Trechos encontrados, no formato entregue ao modelo como resultado da busca."""
     if not hits:
         return "Nenhum trecho encontrado para essa consulta. Tente outros termos."
     parts = []
@@ -162,12 +137,60 @@ def sources_payload(fontes: dict[int, SearchHit]) -> list[dict]:
     ]
 
 
-class BaseAgent:
-    provider = "base"
+def format_catalog(rows: list[dict], max_docs: int) -> str:
+    """Lista os documentos disponíveis, agrupados por coleção (rows ordenadas por coleção e título)."""
+    if not rows:
+        return EMPTY_CATALOG
+    groups: dict[str, list[str]] = {}
+    for row in rows:
+        groups.setdefault(row["collection"], []).append(row["title"] or row["source"])
+    lines, shown = [], 0
+    for collection, titles in groups.items():
+        visible = titles[: max(max_docs - shown, 0)]
+        shown += len(visible)
+        hidden = len(titles) - len(visible)
+        listed = "; ".join(visible) + (f"; e mais {hidden}" if hidden else "")
+        lines.append(f'- Coleção "{collection}" ({len(titles)} documento(s)): {listed or "…"}')
+    return "\n".join(lines)
 
-    def __init__(self, embedder: EmbeddingClient | None) -> None:
+
+def build_system_prompt(catalog: str) -> str:
+    return f"{BASE_INSTRUCTIONS}\nMaterial na base de conhecimento:\n{catalog}\n"
+
+
+def _tool_call(consulta: str) -> dict:
+    return {"type": "function", "function": {"name": TOOL_NAME, "arguments": {"consulta": consulta}}}
+
+
+def _parse_arguments(raw: Any) -> dict:
+    if isinstance(raw, dict):
+        return raw
+    if isinstance(raw, str):
+        try:
+            parsed = json.loads(raw)
+            return parsed if isinstance(parsed, dict) else {}
+        except json.JSONDecodeError:
+            return {"consulta": raw}
+    return {}
+
+
+def _history_for_model(history: list[dict]) -> list[dict]:
+    """Turnos anteriores: só perguntas e respostas finais (sem chamadas/resultados de busca),
+    para caber na janela de contexto do modelo."""
+    messages = []
+    for message in history:
+        if message.get("role") in ("user", "assistant") and not message.get("tool_calls") and message.get("content"):
+            messages.append({"role": message["role"], "content": message["content"]})
+    return messages
+
+
+# ---------------------------------------------------------------------------- agente
+class Agent:
+    def __init__(self, embedder: EmbeddingClient | None, http: httpx.Client | None = None) -> None:
         self.settings = get_settings()
         self.embedder = embedder
+        self.base_url = self.settings.ollama_url.rstrip("/")
+        self._http = http or httpx.Client(timeout=self.settings.ollama_timeout)
 
     # ------------------------------------------------------------------ prompt
     def _knowledge_catalog(self, collection: str | None) -> str:
@@ -187,208 +210,162 @@ class BaseAgent:
         return build_system_prompt(self._knowledge_catalog(collection))
 
     # ------------------------------------------------------------------ histórico
-    def _load_history(self, conversa_id: str | None, collection: str | None) -> tuple[str, list[dict], int]:
+    def _load_history(self, conversa_id: str | None) -> tuple[str, list[dict], int]:
+        if not conversa_id:
+            # Conversa nova: o registro só é criado ao gravar a primeira resposta (_save_messages).
+            return str(uuid.uuid4()), [], 0
         with connection() as conn:
-            if conversa_id:
-                row = conn.execute("SELECT provider FROM conversations WHERE id = %s", (conversa_id,)).fetchone()
-                if row is None:
-                    raise ConversationNotFound(conversa_id)
-                if row["provider"] != self.provider:
-                    raise ConversationProviderMismatch(
-                        f"A conversa foi iniciada com '{row['provider']}', mas o provedor atual é '{self.provider}'."
-                    )
-                rows = conn.execute(
-                    "SELECT role, content FROM conversation_messages WHERE conversation_id = %s ORDER BY seq",
-                    (conversa_id,),
-                ).fetchall()
-                return conversa_id, [{"role": r["role"], "content": r["content"]} for r in rows], len(rows)
-        # Conversa nova: o registro só é criado ao gravar a primeira resposta (_save_messages).
-        return str(uuid.uuid4()), [], 0
+            if conn.execute("SELECT 1 FROM conversations WHERE id = %s", (conversa_id,)).fetchone() is None:
+                raise ConversationNotFound(conversa_id)
+            rows = conn.execute(
+                "SELECT content FROM conversation_messages WHERE conversation_id = %s ORDER BY seq",
+                (conversa_id,),
+            ).fetchall()
+        return conversa_id, [r["content"] for r in rows], len(rows)
 
     def _save_messages(
         self, conversa_id: str, start_seq: int, messages: list[dict], collection: str | None = None
     ) -> None:
-        """Grava as mensagens novas. O 'content' de cada registro é a mensagem completa
-        (Claude: lista de blocos; Ollama: o dicionário da mensagem)."""
+        """Grava as mensagens novas do turno (append-only)."""
         with connection() as conn:
             conn.execute(
-                "INSERT INTO conversations (id, collection, provider) VALUES (%s, %s, %s) "
-                "ON CONFLICT (id) DO NOTHING",
-                (conversa_id, collection, self.provider),
+                "INSERT INTO conversations (id, collection) VALUES (%s, %s) ON CONFLICT (id) DO NOTHING",
+                (conversa_id, collection),
             )
             with conn.cursor() as cur:
                 cur.executemany(
                     "INSERT INTO conversation_messages (conversation_id, seq, role, content) "
                     "VALUES (%s, %s, %s, %s::jsonb)",
                     [
-                        (conversa_id, start_seq + i, m["role"], json.dumps(m["content"], ensure_ascii=False))
+                        (conversa_id, start_seq + i, m["role"], json.dumps(m, ensure_ascii=False))
                         for i, m in enumerate(messages)
                     ],
                 )
             conn.execute("UPDATE conversations SET updated_at = now() WHERE id = %s", (conversa_id,))
 
-    # ------------------------------------------------------------------ ferramenta
-    def _run_search(self, consulta: str, collection: str | None, fontes: dict[int, SearchHit]) -> tuple[str, bool]:
+    # ------------------------------------------------------------------ busca
+    def _run_search(self, consulta: str, collection: str | None, fontes: dict[int, SearchHit]) -> str:
         consulta = (consulta or "").strip()
         if not consulta:
-            return "Erro: informe o campo 'consulta'.", True
+            return "Erro: informe o campo 'consulta'."
         try:
             hits = hybrid_search(consulta, self.embedder, collection=collection)
         except Exception as exc:
             log.exception("Falha na busca")
-            return f"Erro ao consultar a documentação: {exc}", True
+            return f"Erro ao consultar a base: {exc}"
         for hit in hits:
             if hit.chunk_id not in fontes or fontes[hit.chunk_id].score < hit.score:
                 fontes[hit.chunk_id] = hit
-        return format_hits(hits), False
+        return format_hits(hits)
 
-    def ask(self, pergunta: str, collection: str | None = None, conversa_id: str | None = None) -> AgentAnswer:
-        raise NotImplementedError
-
-    def health(self) -> str:
-        return "ok"
-
-
-# ============================================================================ Claude
-FALLBACK_BETA = "server-side-fallback-2026-07-01"
-_CREDENTIAL_VARS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_PROFILE", "ANTHROPIC_FEDERATION_RULE_ID")
-
-CLAUDE_TOOL: dict[str, Any] = {
-    "name": TOOL_NAME,
-    "description": TOOL_DESCRIPTION,
-    "input_schema": TOOL_PARAMETERS,
-    "strict": True,
-}
-
-
-def _block_to_param(block: Any) -> dict:
-    """Converte um bloco da resposta no formato aceito de volta pela API (JSON puro)."""
-    if hasattr(block, "to_dict"):
-        return block.to_dict(mode="json")
-    return block.model_dump(mode="json", by_alias=True, exclude_none=True)
-
-
-def _echo_content(blocks: list[dict]) -> list[dict]:
-    """Regra de reenvio após fallback: antes do último bloco 'fallback', só texto é mantido."""
-    last_fallback = max((i for i, b in enumerate(blocks) if b.get("type") == "fallback"), default=-1)
-    if last_fallback <= 0:
-        return blocks
-    kept_before = [b for b in blocks[:last_fallback] if b.get("type") == "text"]
-    return kept_before + blocks[last_fallback:]
-
-
-class ClaudeAgent(BaseAgent):
-    """Claude pela Messages API: loop manual de tool use, fallback de recusa no servidor."""
-
-    provider = "anthropic"
-
-    def __init__(self, embedder: EmbeddingClient | None, client: Any = None) -> None:
-        super().__init__(embedder)
-        self._client = client
-
-    @property
-    def client(self):
-        if self._client is None:
-            if not any(os.getenv(var) for var in _CREDENTIAL_VARS):
-                raise AgentConfigError("ANTHROPIC_API_KEY não configurada no servidor (arquivo .env).")
-            import anthropic
-
-            self._client = anthropic.Anthropic()
-        return self._client
+    # ------------------------------------------------------------------ Ollama
+    def _chat(self, system: str, messages: list[dict], with_tools: bool) -> dict:
+        settings = self.settings
+        payload: dict[str, Any] = {
+            "model": settings.ollama_model,
+            "messages": [{"role": "system", "content": system}, *messages],
+            "stream": False,
+            "keep_alive": settings.ollama_keep_alive,
+            "options": {"num_ctx": settings.ollama_num_ctx, "temperature": settings.ollama_temperature},
+        }
+        if with_tools:
+            payload["tools"] = [OLLAMA_TOOL]
+        think = settings.ollama_think_value
+        if think is not None:
+            payload["think"] = think
+        try:
+            response = self._http.post(f"{self.base_url}/api/chat", json=payload)
+        except httpx.TransportError as exc:
+            raise LLMUnavailableError(
+                f"Ollama indisponível em {self.base_url} ({exc.__class__.__name__}). O Ollama está rodando?"
+            ) from exc
+        if response.status_code == 200:
+            return response.json()
+        if response.status_code == 404:
+            raise LLMUnavailableError(
+                f"Modelo '{settings.ollama_model}' não encontrado no Ollama. Rode: ollama pull {settings.ollama_model}"
+            )
+        try:
+            error = str(response.json().get("error", response.text))
+        except ValueError:
+            error = response.text[:300]
+        raise LLMUnavailableError(f"Ollama respondeu {response.status_code}: {error}")
 
     def health(self) -> str:
-        has_key = any(os.getenv(var) for var in _CREDENTIAL_VARS)
-        return f"anthropic ({self.settings.claude_model})" + ("" if has_key else " — sem ANTHROPIC_API_KEY")
+        model = self.settings.ollama_model
+        try:
+            tags = self._http.get(f"{self.base_url}/api/tags", timeout=5).json()
+        except (httpx.HTTPError, ValueError) as exc:
+            return f"erro: Ollama indisponível em {self.base_url} ({exc.__class__.__name__})"
+        names = {m.get("name") for m in tags.get("models", [])} | {m.get("model") for m in tags.get("models", [])}
+        if model not in names and f"{model}:latest" not in names:
+            return f"erro: modelo '{model}' não baixado (ollama pull {model})"
+        return f"ok ({model})"
 
+    # ------------------------------------------------------------------ pergunta
     def ask(self, pergunta: str, collection: str | None = None, conversa_id: str | None = None) -> AgentAnswer:
         settings = self.settings
-        client = self.client  # valida as credenciais antes de qualquer trabalho
-        conversa_id, history, next_seq = self._load_history(conversa_id, collection)
-        system = self._system_prompt(collection)  # fixo durante o loop (mantém o cache de prompt)
-        new_messages: list[dict] = [{"role": "user", "content": pergunta}]
-        messages = history + new_messages
+        conversa_id, history, next_seq = self._load_history(conversa_id)
+        system = self._system_prompt(collection)
         fontes: dict[int, SearchHit] = {}
-        buscas: list[str] = []
-        uso = {"input_tokens": 0, "output_tokens": 0, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}
+        buscas = [pergunta]
+        uso = {"input_tokens": 0, "output_tokens": 0}
 
-        response = None
-        max_rounds = settings.agent_max_tool_rounds
+        # Busca inicial obrigatória, registrada como uma chamada de ferramenta já respondida.
+        new_messages: list[dict] = [
+            {"role": "user", "content": pergunta},
+            {"role": "assistant", "content": "", "tool_calls": [_tool_call(pergunta)]},
+            {"role": "tool", "tool_name": TOOL_NAME, "content": self._run_search(pergunta, collection, fontes)},
+        ]
+        messages = _history_for_model(history) + list(new_messages)
+
+        data: dict = {}
+        max_rounds = settings.ollama_max_tool_rounds
         for round_number in range(max_rounds + 1):
-            # Na última rodada as ferramentas ficam desabilitadas para forçar a resposta final.
-            tool_choice = {"type": "none"} if round_number == max_rounds else {"type": "auto"}
-            response = client.beta.messages.create(
-                model=settings.claude_model,
-                max_tokens=settings.claude_max_tokens,
-                system=system,
-                tools=[CLAUDE_TOOL],
-                tool_choice=tool_choice,
-                messages=messages,
-                output_config={"effort": settings.claude_effort},
-                cache_control={"type": "ephemeral"},
-                betas=[FALLBACK_BETA],
-                fallbacks="default",
-            )
-            for key in uso:
-                uso[key] += getattr(response.usage, key, 0) or 0
+            # Na última rodada a ferramenta sai, para o modelo responder com o que já tem.
+            data = self._chat(system, messages, with_tools=round_number < max_rounds)
+            uso["input_tokens"] += data.get("prompt_eval_count", 0) or 0
+            uso["output_tokens"] += data.get("eval_count", 0) or 0
 
-            assistant = {"role": "assistant", "content": _echo_content([_block_to_param(b) for b in response.content])}
+            reply = data.get("message", {})
+            tool_calls = reply.get("tool_calls") or []
+            assistant: dict[str, Any] = {"role": "assistant", "content": reply.get("content", "") or ""}
+            if tool_calls:
+                assistant["tool_calls"] = tool_calls
             messages.append(assistant)
             new_messages.append(assistant)
-
-            if response.stop_reason == "pause_turn":
-                continue
-            if response.stop_reason != "tool_use":
+            if not tool_calls:
                 break
 
-            results = []
-            for block in response.content:
-                if block.type != "tool_use":
-                    continue
-                if block.name == TOOL_NAME:
-                    consulta = str(block.input.get("consulta", ""))
+            for call in tool_calls:
+                function = call.get("function", {})
+                name = function.get("name", "")
+                if name == TOOL_NAME:
+                    consulta = str(_parse_arguments(function.get("arguments")).get("consulta", ""))
                     buscas.append(consulta)
-                    text, is_error = self._run_search(consulta, collection, fontes)
+                    text = self._run_search(consulta, collection, fontes)
                 else:
-                    text, is_error = f"Ferramenta desconhecida: {block.name}", True
-                result = {"type": "tool_result", "tool_use_id": block.id, "content": text}
-                if is_error:
-                    result["is_error"] = True
-                results.append(result)
-            tool_turn = {"role": "user", "content": results}
-            messages.append(tool_turn)
-            new_messages.append(tool_turn)
+                    text = f"Erro: ferramenta desconhecida '{name}'."
+                tool_message = {"role": "tool", "tool_name": name or TOOL_NAME, "content": text}
+                messages.append(tool_message)
+                new_messages.append(tool_message)
 
-        assert response is not None
-        # Só grava turnos completos: um tool_use sem tool_result quebraria a próxima requisição.
-        if response.stop_reason != "tool_use":
-            self._save_messages(conversa_id, next_seq, new_messages, collection)
+        last = new_messages[-1]
+        text = _THINK_TAGS_RE.sub("", last.get("content", "")).strip() or NO_ANSWER
+        if last.get("tool_calls"):
+            new_messages.append({"role": "assistant", "content": text})
+        else:
+            last["content"] = text
 
-        text = "\n".join(b.text for b in response.content if b.type == "text").strip()
-        recusado = response.stop_reason == "refusal"
-        if recusado:
-            text = text or REFUSAL_TEXT
+        self._save_messages(conversa_id, next_seq, new_messages, collection)
+        done_reason = data.get("done_reason")
         return AgentAnswer(
             resposta=text,
             conversa_id=conversa_id,
             fontes=sources_payload(fontes),
-            modelo=response.model,
-            stop_reason=response.stop_reason,
-            recusado=recusado,
-            truncado=response.stop_reason == "max_tokens",
+            modelo=data.get("model", settings.ollama_model),
+            stop_reason=done_reason,
+            truncado=done_reason == "length",
             buscas=buscas,
             uso=uso,
         )
-
-
-# Compatibilidade com o nome antigo
-SupportAgent = ClaudeAgent
-
-
-def make_agent(embedder: EmbeddingClient) -> BaseAgent:
-    """Cria o agente do provedor configurado em LLM_PROVIDER."""
-    provider = get_settings().llm_provider
-    if provider == "anthropic":
-        return ClaudeAgent(embedder)
-    from .ollama_agent import OllamaAgent
-
-    return OllamaAgent(embedder)

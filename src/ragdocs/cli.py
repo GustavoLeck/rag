@@ -12,7 +12,7 @@ import typer
 
 from .config import get_settings
 
-app = typer.Typer(help="RAG para qualquer assunto: indexa documentos (Postgres + pgvector + voyage-4-nano) e responde com Ollama/Claude.",
+app = typer.Typer(help="RAG para qualquer assunto: indexa documentos (Postgres + pgvector + voyage-4-nano) e responde com um LLM local via Ollama.",
                   no_args_is_help=True, add_completion=False)
 
 
@@ -240,12 +240,12 @@ def perguntar(
     """Pergunta ao agente (LLM + RAG) pelo terminal."""
     from dataclasses import asdict
 
-    from .agent import make_agent
+    from .agent import Agent
     from embedding import make_embedder
 
     client = make_embedder()
     try:
-        answer = make_agent(client).ask(pergunta, collection=colecao, conversa_id=conversa)
+        answer = Agent(client).ask(pergunta, collection=colecao, conversa_id=conversa)
     finally:
         client.close()
     if json_output:

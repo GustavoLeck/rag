@@ -3,8 +3,7 @@
 Base de conhecimento para **qualquer assunto**: manuais, políticas, contratos, apostilas, artigos,
 planilhas... Você envia documentos em **qualquer formato**, o `ragdocs` indexa tudo num **PostgreSQL com
 pgvector**, e um **agente HTTP** se especializa nesse material: responde perguntas usando só o que está nos
-documentos e cita as fontes. O LLM do agente pode ser um modelo local e gratuito via **Ollama** (padrão) ou o
-**Claude** pela API paga da Anthropic.
+documentos e cita as fontes. Tudo roda na sua máquina, de graça: os modelos ficam no **Ollama**.
 
 ```
  arquivos (PDF, DOCX, PPTX, XLSX, HTML, MD, CSV, TXT, .msg, ZIP...)
@@ -16,7 +15,7 @@ documentos e cita as fontes. O LLM do agente pode ser um modelo local e gratuito
  módulo embedding/: voyage-4-nano no Ollama (GPU) ou no serviço (CPU) ─► vetores 1024d ─► pgvector (status: pronto)
         │
         ▼  consulta
- POST /v1/perguntas ─► LLM (Ollama qwen3:8b ou Claude) ─► ferramenta buscar_na_base
+ POST /v1/perguntas ─► LLM no Ollama (qwen3:8b) ─► ferramenta buscar_na_base
                                               └─ busca híbrida: vetorial + full-text em OR (RRF)
 ```
 
@@ -46,8 +45,7 @@ src/ragdocs/                  ingestão + agente
   chunking.py                 Markdown -> trechos (títulos, tabelas, código, overlap)
   pipeline.py                 estágios de ingestão e de embedding, reembed, prune
   search.py                   busca híbrida (pgvector + full-text 'portuguese', fusão RRF)
-  agent.py                    base do agente (histórico, busca) + agente Claude
-  ollama_agent.py             agente com modelo local via Ollama
+  agent.py                    agente: prompt, busca, conversa com o Ollama e histórico
   api.py                      API HTTP
   cli.py                      comandos ragdocs ...
   schema.sql                  tabelas documents, chunks, conversations...
@@ -67,8 +65,7 @@ src/ragdocs/                  ingestão + agente
   ollama pull qwen3:8b
   ```
 
-  O embedding tem 374 MB e o LLM ~5 GB; os dois rodam numa GPU de 8 GB. Alternativa paga para o agente:
-  chave da API da Anthropic, com `LLM_PROVIDER=anthropic`.
+  O embedding tem 374 MB e o LLM ~5 GB; os dois rodam numa GPU de 8 GB.
 
 > No Windows com Smart App Control ligado, os executáveis de um venv Python local são bloqueados.
 > Por isso tudo roda em containers.
@@ -79,27 +76,23 @@ src/ragdocs/                  ingestão + agente
 Copy-Item .env.example .env
 ```
 
-Edite o `.env`: `DATABASE_URL` e, se for usar o Claude, `LLM_PROVIDER=anthropic` e `ANTHROPIC_API_KEY`.
-Defina também `API_KEY` se a API for exposta fora da sua máquina.
+Edite o `.env`: `DATABASE_URL`, e `API_KEY` se a API for exposta fora da sua máquina.
 
 Principais variáveis:
 
 | Variável | Padrão | Descrição |
 |---|---|---|
 | `DATABASE_URL` | — | `postgresql://usuario:senha@postgres:5432/rag` |
-| `LLM_PROVIDER` | `ollama` | `ollama` (local, gratuito) ou `anthropic` (Claude, API paga) |
 | `OLLAMA_MODEL` | `qwen3:8b` | Modelo do Ollama (precisa suportar ferramentas para refinar buscas) |
 | `OLLAMA_NUM_CTX` | `12288` | Janela de contexto em tokens. Mais contexto usa mais memória da GPU |
 | `OLLAMA_THINK` | `false` | `true` liga o raciocínio do modelo: respostas melhores, porém mais lentas |
 | `OLLAMA_MAX_TOOL_ROUNDS` | `2` | Buscas extras que o modelo pode fazer além da busca inicial |
-| `ANTHROPIC_API_KEY` | — | Chave da API do Claude (só com `LLM_PROVIDER=anthropic`) |
 | `EMBEDDING_PROVIDER` | `ollama` | `ollama` (voyage-4-nano no Ollama, GPU) ou `service` (serviço `embedding/service`, CPU). Ao trocar, rode `reembed` |
 | `OLLAMA_EMBEDDING_MODEL` | `hf.co/MongoDB/voyage-4-nano-GGUF:Q8_0` | Modelo de embedding no Ollama |
 | `OLLAMA_EMBEDDING_NUM_GPU` | vazio | `0` roda o embedding na CPU e deixa a GPU só para o LLM |
 | `EMBEDDING_DIM` | `1024` | 256, 512 ou 1024 (o modelo gera 2048; cortamos via Matryoshka, porque o HNSW aceita até 2000) |
 | `CHUNK_SIZE` / `CHUNK_OVERLAP` | `1500` / `200` | Tamanho do trecho e sobreposição, em caracteres |
 | `TEXT_SEARCH_CONFIG` | `portuguese` | Dicionário do full-text do Postgres |
-| `CLAUDE_MODEL` / `CLAUDE_EFFORT` | `claude-opus-5-5` / `medium` | Modelo e esforço do agente Claude |
 | `API_KEY` | vazio | Se definida, a API exige o header `X-API-Key` |
 | `EMBEDDING_SERVICE_MODEL_REVISION` | commit fixo | Revisão do modelo no Hugging Face usada pelo serviço da CPU (o modelo usa `trust_remote_code`) |
 
@@ -164,9 +157,8 @@ Resposta:
   "fontes": [{"documento": "...", "arquivo": "faq-fiscal.html", "secao": "...", "trecho": "...", "score": 0.032}],
   "buscas": ["erro E-1042 nota rejeitada"],
   "modelo": "qwen3:8b",
-  "recusado": false,
   "truncado": false,
-  "uso": {"input_tokens": 0, "output_tokens": 0, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}
+  "uso": {"input_tokens": 1850, "output_tokens": 240}
 }
 ```
 
@@ -200,22 +192,14 @@ O agente não tem um tema fixo: ele se especializa no material da base. O prompt
 Se a pergunta informar `colecao`, a busca e a lista ficam restritas a ela. Dá para manter vários especialistas
 na mesma base, um por coleção.
 
-**Ollama (padrão, `LLM_PROVIDER=ollama`)**
+Como cada pergunta é respondida:
+
 - A primeira busca é feita sempre, com a própria pergunta. Ela entra na conversa como uma chamada de
   ferramenta já respondida. Depois o modelo pode refinar com até `OLLAMA_MAX_TOOL_ROUNDS` buscas extras.
 - Nas perguntas seguintes da mesma conversa, só as perguntas e respostas anteriores vão para o modelo, sem os
   trechos antigos, para caber na janela de contexto.
-- Se o modelo escolhido não suportar ferramentas, o agente responde só com a busca inicial.
+- O modelo precisa suportar ferramentas (tools) no Ollama, como o `qwen3:8b`.
 - Para trocar de modelo: `ollama pull <modelo>`, depois `OLLAMA_MODEL=<modelo>` no `.env` e `docker compose up -d app`.
-
-**Claude (`LLM_PROVIDER=anthropic`)**
-- Usa Claude Opus 5.5 (`CLAUDE_MODEL`) pela Messages API, com a ferramenta `buscar_na_base`, até
-  `AGENT_MAX_TOOL_ROUNDS` buscas.
-- O **fallback de recusa** do servidor está ligado (`fallbacks: "default"`, beta `server-side-fallback-2026-07-01`).
-- Usa o cache de prompt automático (`cache_control`).
-- É pago por uso: crie a chave em https://platform.claude.com/settings/keys e compre créditos.
-
-Uma conversa (`conversa_id`) fica presa ao provedor com que começou. Trocar o provedor no meio dela devolve 409.
 
 ## Desenvolvimento
 

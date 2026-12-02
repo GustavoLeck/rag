@@ -13,20 +13,12 @@ from pathlib import Path, PurePath
 from typing import Annotated
 from uuid import UUID
 
-import anthropic
 from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, Header, HTTPException, Query, UploadFile
 from pydantic import BaseModel, Field
 
 from embedding import EmbeddingServiceError, make_embedder
 
-from .agent import (
-    AgentConfigError,
-    BaseAgent,
-    ConversationNotFound,
-    ConversationProviderMismatch,
-    LLMUnavailableError,
-    make_agent,
-)
+from .agent import Agent, ConversationNotFound, LLMUnavailableError
 from .config import get_settings
 from .db import SchemaMismatchError, check_embedding_config, close_pool, connection, init_schema
 from .pipeline import delete_document, embed_pending, ingest_file
@@ -54,7 +46,7 @@ async def lifespan(_: FastAPI):
         # A API sobe mesmo assim; o /health avisa até o reembed ser feito.
         log.error("%s", exc)
     _state["embedder"] = embedder
-    _state["agent"] = make_agent(embedder)
+    _state["agent"] = Agent(embedder)
     log.info("Provedor do agente: %s", _state["agent"].health())
     yield
     embedder.close()
@@ -65,7 +57,7 @@ async def lifespan(_: FastAPI):
 app = FastAPI(
     title="ragdocs — agente especialista na base de conhecimento",
     version="0.1.0",
-    description="Perguntas respondidas com a documentação indexada (PostgreSQL + pgvector + voyage-4-nano + Ollama/Claude).",
+    description="Perguntas respondidas com a documentação indexada (PostgreSQL + pgvector + voyage-4-nano + Ollama).",
     lifespan=lifespan,
 )
 
@@ -102,7 +94,6 @@ class PerguntaOut(BaseModel):
     buscas: list[str]
     modelo: str
     stop_reason: str | None
-    recusado: bool
     truncado: bool
     uso: dict[str, int]
 
@@ -139,7 +130,7 @@ def health() -> dict:
 @app.post("/v1/perguntas", response_model=PerguntaOut, dependencies=Protected)
 def perguntar(body: PerguntaIn) -> PerguntaOut:
     """Responde uma pergunta usando a documentação indexada."""
-    agent: BaseAgent = _state["agent"]
+    agent: Agent = _state["agent"]
     try:
         answer = agent.ask(
             body.pergunta,
@@ -148,23 +139,10 @@ def perguntar(body: PerguntaIn) -> PerguntaOut:
         )
     except ConversationNotFound:
         raise HTTPException(status_code=404, detail="conversa_id não encontrado.")
-    except ConversationProviderMismatch as exc:
-        raise HTTPException(status_code=409, detail=str(exc))
-    except (AgentConfigError, LLMUnavailableError) as exc:
+    except LLMUnavailableError as exc:
         raise HTTPException(status_code=503, detail=str(exc))
     except EmbeddingServiceError as exc:
         raise HTTPException(status_code=503, detail=f"Serviço de embedding indisponível: {exc}")
-    except anthropic.AuthenticationError:
-        raise HTTPException(status_code=500, detail="ANTHROPIC_API_KEY ausente ou inválida no servidor.")
-    except anthropic.RateLimitError:
-        raise HTTPException(status_code=503, detail="Limite de uso da API do Claude atingido; tente em instantes.")
-    except anthropic.APIStatusError as exc:
-        status = 503 if exc.status_code >= 500 else 502
-        raise HTTPException(status_code=status, detail=f"Erro da API do Claude ({exc.status_code}): {exc.message}")
-    except anthropic.APIConnectionError:
-        raise HTTPException(status_code=503, detail="Sem conexão com a API do Claude.")
-    except anthropic.AnthropicError as exc:  # ex.: chave não configurada
-        raise HTTPException(status_code=500, detail=f"Configuração do Claude: {exc}")
     return PerguntaOut(**asdict(answer))
 
 
