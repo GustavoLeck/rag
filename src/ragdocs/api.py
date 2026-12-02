@@ -1,4 +1,4 @@
-"""API HTTP: agente de perguntas (Claude + RAG), busca e gestão de documentos."""
+"""API HTTP: agente de perguntas (LLM + RAG), busca e gestão de documentos."""
 
 from __future__ import annotations
 
@@ -63,7 +63,7 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(
-    title="ragdocs — agente de suporte",
+    title="ragdocs — agente especialista na base de conhecimento",
     version="0.1.0",
     description="Perguntas respondidas com a documentação indexada (PostgreSQL + pgvector + voyage-4-nano + Ollama/Claude).",
     lifespan=lifespan,

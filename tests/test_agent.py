@@ -58,6 +58,7 @@ def _fake_client(responses):
 def agent_env(monkeypatch):
     saved = {}
     monkeypatch.setattr(SupportAgent, "_load_history", lambda self, cid, col: ("conv-1", [], 0))
+    monkeypatch.setattr(SupportAgent, "_knowledge_catalog", lambda self, col: '- Coleção "teste" (1 documento(s)): Política de Férias')
     monkeypatch.setattr(
         SupportAgent, "_save_messages", lambda self, cid, seq, msgs, col=None: saved.update(cid=cid, seq=seq, msgs=msgs, col=col)
     )
@@ -91,6 +92,8 @@ def test_tool_loop_answers_with_sources(agent_env):
     first, second = client.beta.messages.calls
     assert first["betas"] == [FALLBACK_BETA] and first["fallbacks"] == "default"
     assert first["cache_control"] == {"type": "ephemeral"}
+    assert "Política de Férias" in first["system"]  # catálogo da base no prompt
+    assert first["system"] == second["system"]  # prompt fixo durante o loop (cache)
     assert first["tool_choice"] == {"type": "auto"}
     # O turno do assistente volta intacto (thinking incluído) e seguido do tool_result.
     assistant_turn, tool_turn = second["messages"][-2:]

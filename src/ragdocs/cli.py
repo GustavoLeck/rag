@@ -12,7 +12,7 @@ import typer
 
 from .config import get_settings
 
-app = typer.Typer(help="RAG de documentação de suporte (Postgres + pgvector + voyage-4-nano + Ollama/Claude).",
+app = typer.Typer(help="RAG para qualquer assunto: indexa documentos (Postgres + pgvector + voyage-4-nano) e responde com Ollama/Claude.",
                   no_args_is_help=True, add_completion=False)
 
 
@@ -176,6 +176,31 @@ def remover(document_id: Annotated[int, typer.Argument(help="ID do documento (ve
         typer.secho("Documento não encontrado.", fg="red", err=True)
         raise typer.Exit(code=1)
     typer.secho("Removido.", fg="green")
+
+
+@app.command()
+def zerar(
+    colecao: Annotated[Optional[str], typer.Option("--colecao", "-c", help="Apaga só esta coleção.")] = None,
+    sim: Annotated[bool, typer.Option("--sim", help="Confirma sem perguntar.")] = False,
+) -> None:
+    """Apaga documentos, trechos e conversas (tudo, ou só uma coleção). Não tem volta."""
+    from .db import connection, init_schema
+
+    alvo = f"a coleção '{colecao}'" if colecao else "TODA a base (documentos, trechos, conversas e config de embedding)"
+    if not sim and not typer.confirm(f"Apagar {alvo}? Não tem volta.", default=False):
+        raise typer.Abort()
+    init_schema()
+    with connection() as conn:
+        if colecao:
+            docs = conn.execute("DELETE FROM documents WHERE collection = %s", (colecao,)).rowcount
+            convs = conn.execute("DELETE FROM conversations WHERE collection = %s", (colecao,)).rowcount
+        else:
+            docs = conn.execute("SELECT count(*) AS n FROM documents").fetchone()["n"]
+            convs = conn.execute("SELECT count(*) AS n FROM conversations").fetchone()["n"]
+            conn.execute(
+                "TRUNCATE documents, chunks, conversations, conversation_messages, rag_config RESTART IDENTITY"
+            )
+    typer.secho(f"Apagado: {docs} documento(s) e {convs} conversa(s) de {alvo}.", fg="green")
 
 
 @app.command()

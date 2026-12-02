@@ -20,7 +20,6 @@ import httpx
 from embedding import EmbeddingClient
 
 from .agent import (
-    SYSTEM_PROMPT,
     TOOL_DESCRIPTION,
     TOOL_NAME,
     TOOL_PARAMETERS,
@@ -40,7 +39,7 @@ OLLAMA_TOOL: dict[str, Any] = {
 
 _THINK_TAGS_RE = re.compile(r"<think>.*?</think>", re.DOTALL)
 _NO_ANSWER = (
-    "Não consegui gerar uma resposta agora. Tente reformular a pergunta ou abra um chamado com o suporte."
+    "Não consegui gerar uma resposta agora. Tente reformular a pergunta."
 )
 
 
@@ -84,11 +83,11 @@ class OllamaAgent(BaseAgent):
         self._tools_supported = True
 
     # ------------------------------------------------------------------ Ollama HTTP
-    def _chat(self, messages: list[dict], with_tools: bool) -> dict:
+    def _chat(self, system: str, messages: list[dict], with_tools: bool) -> dict:
         settings = self.settings
         payload: dict[str, Any] = {
             "model": settings.ollama_model,
-            "messages": [{"role": "system", "content": SYSTEM_PROMPT}, *messages],
+            "messages": [{"role": "system", "content": system}, *messages],
             "stream": False,
             "keep_alive": settings.ollama_keep_alive,
             "options": {"num_ctx": settings.ollama_num_ctx, "temperature": settings.ollama_temperature},
@@ -137,6 +136,7 @@ class OllamaAgent(BaseAgent):
     def ask(self, pergunta: str, collection: str | None = None, conversa_id: str | None = None) -> AgentAnswer:
         settings = self.settings
         conversa_id, history, next_seq = self._load_history(conversa_id, collection)
+        system = self._system_prompt(collection)
         fontes: dict[int, SearchHit] = {}
         buscas = [pergunta]
         uso = {"input_tokens": 0, "output_tokens": 0}
@@ -155,11 +155,11 @@ class OllamaAgent(BaseAgent):
         for round_number in range(max_rounds + 1):
             with_tools = self._tools_supported and round_number < max_rounds
             try:
-                data = self._chat(messages, with_tools)
+                data = self._chat(system, messages, with_tools)
             except _ToolsNotSupported as exc:
                 log.warning("Modelo sem suporte a ferramentas (%s); respondendo só com a busca inicial.", exc)
                 self._tools_supported = False
-                data = self._chat(messages, with_tools=False)
+                data = self._chat(system, messages, with_tools=False)
             uso["input_tokens"] += data.get("prompt_eval_count", 0) or 0
             uso["output_tokens"] += data.get("eval_count", 0) or 0
 

@@ -46,6 +46,7 @@ class FakeOllama:
 def env(monkeypatch):
     saved = {}
     monkeypatch.setattr(OllamaAgent, "_load_history", lambda self, cid, col: ("conv-9", [], 0))
+    monkeypatch.setattr(OllamaAgent, "_knowledge_catalog", lambda self, col: '- Coleção "teste" (1 documento(s)): Política de Férias')
     monkeypatch.setattr(
         OllamaAgent, "_save_messages", lambda self, cid, seq, msgs, col=None: saved.update(cid=cid, msgs=msgs, col=col)
     )
@@ -75,6 +76,7 @@ def test_initial_search_then_refinement_then_answer(env):
 
     first, second = fake.requests
     assert first["model"] == "qwen3:8b" and first["stream"] is False
+    assert first["messages"][0]["role"] == "system" and "Política de Férias" in first["messages"][0]["content"]
     assert first["think"] is False
     assert first["options"]["num_ctx"] == 12288
     assert first["tools"][0]["function"]["name"] == TOOL_NAME
