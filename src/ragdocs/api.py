@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import logging
 import secrets
 import shutil
@@ -166,21 +165,20 @@ def _embed_in_background(collection: str) -> None:
 @app.post("/v1/documentos", status_code=202, dependencies=Protected)
 def enviar_documento(
     background: BackgroundTasks,
-    arquivo: Annotated[UploadFile, File(description="Qualquer arquivo de documentação.")],
-    colecao: Annotated[str | None, Form()] = None,
-    metadata: Annotated[str | None, Form(description="JSON com metadados, ex.: {\"versao\": \"5.2\"}")] = None,
-    source: Annotated[str | None, Form(description="Identificador do documento (padrão: nome do arquivo).")] = None,
+    arquivo: Annotated[UploadFile, File(description="Qualquer arquivo (PDF, DOCX, XLSX, PPTX, HTML, TXT...).")],
+    colecao: Annotated[
+        str | None,
+        Form(description="Opcional: coleção (assunto) onde o documento entra.", examples=["default"]),
+    ] = None,
 ) -> dict:
-    """Recebe um arquivo: extrai e divide agora; o embedding roda em segundo plano."""
+    """Recebe um arquivo: extrai e divide agora; o embedding roda em segundo plano.
+
+    O documento é identificado pelo nome do arquivo: enviar de novo um arquivo com o mesmo
+    nome na mesma coleção substitui a versão anterior.
+    """
     settings = get_settings()
-    collection = colecao or settings.default_collection
+    collection = (colecao or "").strip() or settings.default_collection
     filename = PurePath(arquivo.filename or "documento").name
-    try:
-        meta = json.loads(metadata) if metadata else {}
-        if not isinstance(meta, dict):
-            raise ValueError
-    except ValueError:
-        raise HTTPException(status_code=422, detail="metadata deve ser um objeto JSON.")
 
     limit = settings.upload_max_mb * 1024 * 1024
     with tempfile.TemporaryDirectory() as tmp:
@@ -189,7 +187,7 @@ def enviar_documento(
             shutil.copyfileobj(arquivo.file, out, length=1 << 20)
         if path.stat().st_size > limit:
             raise HTTPException(status_code=413, detail=f"Arquivo maior que {settings.upload_max_mb} MB.")
-        status, doc_id = ingest_file(path, collection, source or filename, meta, force=False)
+        status, doc_id = ingest_file(path, collection, filename)
 
     with connection() as conn:
         doc = conn.execute(

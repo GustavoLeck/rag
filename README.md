@@ -170,7 +170,7 @@ Para continuar a conversa, envie o mesmo `conversa_id` na próxima pergunta. O h
 | Método | Rota | Descrição |
 |---|---|---|
 | `POST` | `/v1/busca` | Busca híbrida sem LLM (`{"consulta", "colecao", "limite"}`), útil para outros agentes ou n8n |
-| `POST` | `/v1/documentos` | Upload multipart (`arquivo`, `colecao`, `metadata` JSON, `source`). O embedding roda em segundo plano |
+| `POST` | `/v1/documentos` | Upload de um arquivo (`arquivo` e, opcional, `colecao`). O embedding roda em segundo plano. Mesmo nome de arquivo na mesma coleção substitui a versão anterior |
 | `GET` | `/v1/documentos[?colecao=&status=]` | Lista documentos |
 | `GET` | `/v1/documentos/{id}` | Status de um documento |
 | `DELETE` | `/v1/documentos/{id}` | Remove documento e trechos |
