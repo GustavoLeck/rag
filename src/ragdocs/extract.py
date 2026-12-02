@@ -1,8 +1,12 @@
 """Extração de texto de qualquer arquivo, convertido para Markdown.
 
-Usa o markitdown (PDF, DOCX, PPTX, XLSX/XLS, HTML, CSV, JSON, XML, EPUB, ZIP,
-e-mails .msg...). Para o que ele não reconhece, tenta ler como texto puro
-(código-fonte, .log, .yaml, .ini...). Arquivos binários sem texto são rejeitados.
+- PDF: PyMuPDF (pymupdf4llm) com análise de layout. Lê na ordem certa mesmo com várias
+  colunas, marca os títulos como Markdown (#, ##) e tira cabeçalho/rodapé de página.
+  Se falhar, cai no markitdown.
+- Demais formatos: markitdown (DOCX, PPTX, XLSX/XLS, HTML, CSV, JSON, XML, EPUB, ZIP,
+  e-mails .msg...).
+- O que nenhum dos dois reconhece é lido como texto puro (código-fonte, .log, .yaml...).
+  Arquivos binários sem texto são rejeitados.
 """
 
 from __future__ import annotations
@@ -59,18 +63,43 @@ def normalize_text(text: str) -> str:
     return text.strip()
 
 
+def _extract_pdf(path: Path) -> tuple[str, str | None]:
+    """PDF -> Markdown na ordem de leitura (colunas, títulos), sem cabeçalho/rodapé de página."""
+    import pymupdf
+    import pymupdf4llm
+
+    with pymupdf.open(path) as doc:
+        title = (doc.metadata or {}).get("title")
+        markdown = pymupdf4llm.to_markdown(doc, header=False, footer=False, use_ocr=False, show_progress=False)
+    # Letra capitular vem marcada à parte ("<mark>T</mark> RAÇOS"): junta de volta ("TRAÇOS").
+    markdown = re.sub(r"<mark>(\w)</mark>\s*", r"\1", markdown)
+    markdown = re.sub(r"</?mark>", "", markdown)
+    return markdown, title
+
+
+def _extract_markitdown(path: Path) -> tuple[str, str | None]:
+    result = _get_converter().convert(str(path))
+    return getattr(result, "markdown", None) or result.text_content or "", result.title
+
+
 def extract(path: Path) -> Extracted:
     """Converte o arquivo em Markdown. Levanta ExtractionError se não houver como ler."""
     mime_type = mimetypes.guess_type(path.name)[0]
-    title: str | None = None
-    try:
-        result = _get_converter().convert(str(path))
-        text = getattr(result, "markdown", None) or result.text_content or ""
-        title = result.title
-    except Exception as exc:  # formato não suportado ou falha de conversão
-        text = _read_as_text(path)
-        if text is None:
-            raise ExtractionError(f"formato não suportado ou arquivo corrompido ({exc.__class__.__name__}: {exc})") from exc
-        log.debug("markitdown não converteu %s; lido como texto puro.", path.name)
+    text, title = "", None
+    if path.suffix.lower() == ".pdf":
+        try:
+            text, title = _extract_pdf(path)
+        except Exception as exc:
+            log.warning("PyMuPDF não leu %s (%s); usando o markitdown.", path.name, exc)
+    if not text.strip():
+        try:
+            text, title = _extract_markitdown(path)
+        except Exception as exc:  # formato não suportado ou falha de conversão
+            text = _read_as_text(path)
+            if text is None:
+                raise ExtractionError(
+                    f"formato não suportado ou arquivo corrompido ({exc.__class__.__name__}: {exc})"
+                ) from exc
+            log.debug("markitdown não converteu %s; lido como texto puro.", path.name)
     title = (title or "").strip() or path.stem
     return Extracted(text=normalize_text(text), title=title, mime_type=mime_type)

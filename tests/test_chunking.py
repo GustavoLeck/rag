@@ -86,3 +86,8 @@ def test_huge_paragraph_is_split_by_sentences():
 
 def test_empty_text_has_no_chunks():
     assert chunk_markdown("   \n\n  ") == []
+
+
+def test_heading_path_has_no_emphasis_markup():
+    chunks = chunk_markdown("# **LIVRO**\n\n## **CLASSES** _BÁSICAS_\n\nTexto da seção.", chunk_size=500, min_size=0)
+    assert chunks[-1].heading == "LIVRO > CLASSES BÁSICAS"

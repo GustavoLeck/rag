@@ -9,7 +9,7 @@ documentos e cita as fontes. Tudo roda na sua máquina, de graça: os modelos fi
  arquivos (PDF, DOCX, PPTX, XLSX, HTML, MD, CSV, TXT, .msg, ZIP...)
         │
         ▼  estágio 1 — ingestão (ragdocs ingest)
- extração para Markdown (markitdown) ─► chunks por seção/título ─► Postgres (status: pendente)
+ extração para Markdown (PDF: PyMuPDF; demais: markitdown) ─► chunks por seção/título ─► Postgres (status: pendente)
         │
         ▼  estágio 2 — embedding (ragdocs embed)
  módulo embedding/: voyage-4-nano no Ollama (GPU) ou no serviço (CPU) ─► vetores 1024d ─► pgvector (status: pronto)
@@ -41,7 +41,7 @@ embedding/                    módulo de embedding (texto -> vetor)
   service/                    serviço HTTP opcional (CPU), com imagem Docker própria
     app.py                    FastAPI + sentence-transformers (prompts de query/documento, Matryoshka)
 src/ragdocs/                  ingestão + agente
-  extract.py                  arquivo -> Markdown
+  extract.py                  arquivo -> Markdown (PDF com layout: colunas, títulos, sem cabeçalho/rodapé)
   chunking.py                 Markdown -> trechos (títulos, tabelas, código, overlap)
   pipeline.py                 estágios de ingestão e de embedding, reembed, prune
   search.py                   busca híbrida (pgvector + full-text 'portuguese', fusão RRF)
@@ -127,6 +127,11 @@ docker compose run --rm app ingest /documentos
   Se o serviço de embedding cair no meio, rode `embed` de novo: ele continua de onde parou.
 - `docker compose run --rm app reembed` recalcula todos os vetores depois de trocar modelo ou `EMBEDDING_DIM`.
 - Arquivos sem texto extraível (por exemplo, PDF escaneado) ficam com status `erro`. Use OCR antes de ingeri-los.
+- PDFs são lidos com o PyMuPDF (`pymupdf4llm`, licença AGPL), que entende layout: lê várias colunas na ordem
+  certa, marca os títulos (que viram o caminho de seção nas fontes) e tira cabeçalho e rodapé de página. É mais
+  lento que uma leitura simples: um livro de ~300 páginas leva uns 2 minutos.
+- O título do documento vem dos metadados do arquivo ou, se não houver, do nome do arquivo. Um nome legível
+  (por exemplo `D&D 5e - Livro do Jogador.pdf`) deixa as fontes e a lista de material mais claras.
 
 Outros comandos: `status`, `listar [--status erro]`, `remover <id>`, `buscar "consulta"` (sem LLM),
 `perguntar "pergunta"` e `zerar`, que apaga a base inteira (pede confirmação; `--sim` confirma direto;

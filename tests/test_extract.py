@@ -52,3 +52,22 @@ def test_binary_garbage_is_rejected(tmp_path: Path):
 
 def test_normalize_text():
     assert normalize_text("a  \r\nb\n\n\n\nc\x00") == "a\nb\n\nc"
+
+
+def test_pdf_with_two_columns_keeps_reading_order(tmp_path: Path):
+    import pymupdf
+
+    left = "\n".join(f"Coluna esquerda frase {i}." for i in range(1, 9))
+    right = "\n".join(f"Coluna direita frase {i}." for i in range(1, 9))
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_textbox(pymupdf.Rect(50, 80, 290, 400), left, fontsize=11)
+    page.insert_textbox(pymupdf.Rect(310, 80, 550, 400), right, fontsize=11)
+    f = tmp_path / "duas-colunas.pdf"
+    doc.save(f)
+
+    text = extract(f).text
+    order = [text.find(f"Coluna esquerda frase {i}.") for i in range(1, 9)]
+    order += [text.find(f"Coluna direita frase {i}.") for i in range(1, 9)]
+    assert -1 not in order
+    assert order == sorted(order)  # toda a coluna esquerda antes da direita, sem intercalar

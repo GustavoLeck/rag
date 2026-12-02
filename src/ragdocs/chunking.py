@@ -72,7 +72,9 @@ def _parse_blocks(markdown: str) -> list[_Block]:
         heading = _HEADING_RE.match(line)
         if heading:
             flush()
-            level, title = len(heading.group(1)), heading.group(2).strip()
+            level = len(heading.group(1))
+            # sem marcação de ênfase no caminho de títulos ("**CLASSES**" -> "CLASSES")
+            title = re.sub(r"\s+", " ", re.sub(r"[*_`]+", "", heading.group(2))).strip()
             while path and path[-1][0] >= level:
                 path.pop()
             path.append((level, title))
