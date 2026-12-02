@@ -79,7 +79,6 @@ def sha256_file(path: Path) -> str:
 
 def ingest_file(
     path: Path,
-    collection: str,
     source: str,
     metadata: dict | None = None,
     force: bool = False,
@@ -94,8 +93,8 @@ def ingest_file(
 
     with connection() as conn:
         existing = conn.execute(
-            "SELECT id, content_hash, status FROM documents WHERE collection = %s AND source = %s",
-            (collection, source),
+            "SELECT id, content_hash, status FROM documents WHERE source = %s",
+            (source,),
         ).fetchone()
     if existing and existing["content_hash"] == digest and existing["status"] != "erro" and not force:
         return "inalterado", existing["id"]
@@ -111,7 +110,7 @@ def ingest_file(
     except ExtractionError as exc:
         with connection() as conn:
             doc_id = _upsert_document(
-                conn, collection, source, path.stem, None, digest, path.stat().st_size, meta,
+                conn, source, path.stem, None, digest, path.stat().st_size, meta,
                 status="erro", error=str(exc), chunk_count=0,
             )
             conn.execute("DELETE FROM chunks WHERE document_id = %s", (doc_id,))
@@ -120,15 +119,14 @@ def ingest_file(
 
     with connection() as conn:
         doc_id = _upsert_document(
-            conn, collection, source, extracted.title, extracted.mime_type, digest,
+            conn, source, extracted.title, extracted.mime_type, digest,
             path.stat().st_size, meta, status="pendente", error=None, chunk_count=len(chunks),
         )
         conn.execute("DELETE FROM chunks WHERE document_id = %s", (doc_id,))
         with conn.cursor() as cur:
             cur.executemany(
-                "INSERT INTO chunks (document_id, collection, chunk_index, heading, content) "
-                "VALUES (%s, %s, %s, %s, %s)",
-                [(doc_id, collection, c.index, c.heading, c.content) for c in chunks],
+                "INSERT INTO chunks (document_id, chunk_index, heading, content) VALUES (%s, %s, %s, %s)",
+                [(doc_id, c.index, c.heading, c.content) for c in chunks],
             )
     log.info("%s: %s (%d trechos)", status.capitalize(), source, len(chunks))
     return status, doc_id
@@ -136,7 +134,6 @@ def ingest_file(
 
 def _upsert_document(
     conn: psycopg.Connection,
-    collection: str,
     source: str,
     title: str | None,
     mime_type: str | None,
@@ -151,9 +148,9 @@ def _upsert_document(
     row = conn.execute(
         """
         INSERT INTO documents
-            (collection, source, title, mime_type, content_hash, size_bytes, metadata, status, error, chunk_count)
-        VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s, %s)
-        ON CONFLICT (collection, source) DO UPDATE SET
+            (source, title, mime_type, content_hash, size_bytes, metadata, status, error, chunk_count)
+        VALUES (%s, %s, %s, %s, %s, %s::jsonb, %s, %s, %s)
+        ON CONFLICT (source) DO UPDATE SET
             title = EXCLUDED.title,
             mime_type = EXCLUDED.mime_type,
             content_hash = EXCLUDED.content_hash,
@@ -165,14 +162,13 @@ def _upsert_document(
             updated_at = now()
         RETURNING id
         """,
-        (collection, source, title, mime_type, digest, size, metadata_json, status, error, chunk_count),
+        (source, title, mime_type, digest, size, metadata_json, status, error, chunk_count),
     ).fetchone()
     return row["id"]
 
 
 def ingest_path(
     root: Path,
-    collection: str,
     metadata: dict | None = None,
     force: bool = False,
     prune: bool = False,
@@ -183,7 +179,7 @@ def ingest_path(
     files = discover_files(root)
     for path, source in files:
         try:
-            status, _ = ingest_file(path, collection, source, metadata, force)
+            status, _ = ingest_file(path, source, metadata, force)
         except Exception as exc:  # um arquivo ruim não interrompe o lote
             log.exception("Erro inesperado em %s", source)
             status = "erro"
@@ -196,17 +192,17 @@ def ingest_path(
             on_file(source, status)
 
     if prune and root.is_dir():
-        report.removidos = prune_missing(collection, {source for _, source in files})
+        report.removidos = prune_missing({source for _, source in files})
     return report
 
 
-def prune_missing(collection: str, keep_sources: Iterable[str]) -> int:
-    """Remove da coleção os documentos cujo arquivo não existe mais na pasta."""
+def prune_missing(keep_sources: Iterable[str]) -> int:
+    """Remove da base os documentos cujo arquivo não existe mais na pasta (a pasta é a base inteira)."""
     keep = list(keep_sources)
     with connection() as conn:
         rows = conn.execute(
-            "DELETE FROM documents WHERE collection = %s AND NOT (source = ANY(%s)) RETURNING source",
-            (collection, keep),
+            "DELETE FROM documents WHERE NOT (source = ANY(%s)) RETURNING source",
+            (keep,),
         ).fetchall()
     for row in rows:
         log.info("Removido (não existe mais na pasta): %s", row["source"])
@@ -223,7 +219,6 @@ def _embedding_text(title: str | None, heading: str | None, content: str) -> str
 
 def embed_pending(
     client: EmbeddingClient | None = None,
-    collection: str | None = None,
     batch_size: int = 64,
     on_batch: Callable[[int], None] | None = None,
 ) -> EmbedReport:
@@ -236,20 +231,16 @@ def embed_pending(
             check_embedding_config(conn, client.model, register=True)
         while True:
             with connection() as conn:
-                filters, params = ["c.embedding IS NULL", "d.status <> 'erro'"], []
-                if collection:
-                    filters.append("c.collection = %s")
-                    params.append(collection)
                 rows = conn.execute(
-                    f"""
+                    """
                     SELECT c.id, c.document_id, c.heading, c.content, d.title
                     FROM chunks c JOIN documents d ON d.id = c.document_id
-                    WHERE {' AND '.join(filters)}
+                    WHERE c.embedding IS NULL AND d.status <> 'erro'
                     ORDER BY c.id
                     LIMIT %s
                     FOR UPDATE OF c SKIP LOCKED
                     """,
-                    (*params, batch_size),
+                    (batch_size,),
                 ).fetchall()
                 if not rows:
                     break

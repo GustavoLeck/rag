@@ -10,7 +10,6 @@ from typing import Annotated, Optional
 
 import typer
 
-from .config import get_settings
 
 app = typer.Typer(help="RAG para qualquer assunto: indexa documentos (Postgres + pgvector + voyage-4-nano) e responde com um LLM local via Ollama.",
                   no_args_is_help=True, add_completion=False)
@@ -63,7 +62,6 @@ def init() -> None:
 @app.command()
 def ingest(
     paths: Annotated[list[Path], typer.Argument(help="Arquivos ou pastas (recursivo).", exists=True)],
-    colecao: Annotated[Optional[str], typer.Option("--colecao", "-c", help="Coleção (ex.: produto/cliente).")] = None,
     meta: Annotated[list[str], typer.Option("--meta", "-m", help="Metadado chave=valor (repetível).")] = [],
     force: Annotated[bool, typer.Option(help="Reprocessa mesmo se o arquivo não mudou.")] = False,
     prune: Annotated[bool, typer.Option(help="Remove do banco arquivos que sumiram da pasta.")] = False,
@@ -74,11 +72,10 @@ def ingest(
     from .pipeline import ingest_path
 
     init_schema()
-    collection = colecao or get_settings().default_collection
     metadata = _parse_meta(meta)
     total_falhas = 0
     for root in paths:
-        report = ingest_path(root, collection, metadata, force=force, prune=prune)
+        report = ingest_path(root, metadata, force=force, prune=prune)
         total_falhas += len(report.falhas)
         typer.echo(
             f"{root}: {report.novos} novo(s), {report.atualizados} atualizado(s), "
@@ -87,24 +84,24 @@ def ingest(
         for source, erro in report.falhas:
             typer.secho(f"  ✗ {source}: {erro}", fg="red", err=True)
     if not no_embed:
-        _run_embed(collection)
+        _run_embed()
     if total_falhas:
         raise typer.Exit(code=1)
 
 
-def _run_embed(collection: str | None) -> None:
+def _run_embed() -> None:
     from .pipeline import embed_pending
 
     typer.echo("Gerando embeddings...")
-    report = embed_pending(collection=collection, on_batch=lambda n: typer.echo(f"  {n} trecho(s) vetorizados"))
+    report = embed_pending(on_batch=lambda n: typer.echo(f"  {n} trecho(s) vetorizados"))
     typer.secho(f"Embedding concluído: {report.trechos} trecho(s), {report.documentos_prontos} documento(s) prontos.",
                 fg="green")
 
 
 @app.command()
-def embed(colecao: Annotated[Optional[str], typer.Option("--colecao", "-c")] = None) -> None:
+def embed() -> None:
     """Estágio 2: gera vetores para os trechos pendentes."""
-    _run_embed(colecao)
+    _run_embed()
 
 
 @app.command()
@@ -118,15 +115,13 @@ def reembed() -> None:
 
 @app.command()
 def status() -> None:
-    """Resumo por coleção e status."""
+    """Resumo por status."""
     from .db import connection, get_config
 
     with connection() as conn:
         rows = conn.execute(
-            """
-            SELECT d.collection, d.status, count(*) AS documentos, coalesce(sum(d.chunk_count), 0) AS trechos
-            FROM documents d GROUP BY 1, 2 ORDER BY 1, 2
-            """
+            "SELECT status, count(*) AS documentos, coalesce(sum(chunk_count), 0) AS trechos "
+            "FROM documents GROUP BY status ORDER BY status"
         ).fetchall()
         pending = conn.execute("SELECT count(*) AS n FROM chunks WHERE embedding IS NULL").fetchone()["n"]
         config = get_config(conn)
@@ -134,34 +129,25 @@ def status() -> None:
     if not rows:
         typer.echo("Nenhum documento.")
     for r in rows:
-        typer.echo(f"{r['collection']:<24} {r['status']:<9} {r['documentos']:>5} documento(s) {r['trechos']:>7} trecho(s)")
+        typer.echo(f"{r['status']:<9} {r['documentos']:>5} documento(s) {r['trechos']:>7} trecho(s)")
     typer.echo(f"Trechos aguardando embedding: {pending}")
 
 
 @app.command()
 def listar(
-    colecao: Annotated[Optional[str], typer.Option("--colecao", "-c")] = None,
     status: Annotated[Optional[str], typer.Option("--status", "-s", help="pendente | pronto | erro")] = None,
 ) -> None:
     """Lista os documentos."""
     from .db import connection
 
-    filters, params = [], []
-    if colecao:
-        filters.append("collection = %s")
-        params.append(colecao)
-    if status:
-        filters.append("status = %s")
-        params.append(status)
-    where = ("WHERE " + " AND ".join(filters)) if filters else ""
+    where, params = ("WHERE status = %s", [status]) if status else ("", [])
     with connection() as conn:
         rows = conn.execute(
-            f"SELECT id, collection, source, title, status, chunk_count, error FROM documents {where} "
-            "ORDER BY collection, source",
+            f"SELECT id, source, status, chunk_count, error FROM documents {where} ORDER BY source",
             params,
         ).fetchall()
     for r in rows:
-        line = f"{r['id']:>5}  {r['collection']:<16} {r['status']:<9} {r['chunk_count']:>4}  {r['source']}"
+        line = f"{r['id']:>5}  {r['status']:<9} {r['chunk_count']:>5}  {r['source']}"
         if r["error"]:
             line += f"  ({r['error']})"
         typer.echo(line)
@@ -179,34 +165,23 @@ def remover(document_id: Annotated[int, typer.Argument(help="ID do documento (ve
 
 
 @app.command()
-def zerar(
-    colecao: Annotated[Optional[str], typer.Option("--colecao", "-c", help="Apaga só esta coleção.")] = None,
-    sim: Annotated[bool, typer.Option("--sim", help="Confirma sem perguntar.")] = False,
-) -> None:
-    """Apaga documentos, trechos e conversas (tudo, ou só uma coleção). Não tem volta."""
+def zerar(sim: Annotated[bool, typer.Option("--sim", help="Confirma sem perguntar.")] = False) -> None:
+    """Apaga TODA a base: documentos, trechos, conversas e config de embedding. Não tem volta."""
     from .db import connection, init_schema
 
-    alvo = f"a coleção '{colecao}'" if colecao else "TODA a base (documentos, trechos, conversas e config de embedding)"
-    if not sim and not typer.confirm(f"Apagar {alvo}? Não tem volta.", default=False):
+    if not sim and not typer.confirm("Apagar TODA a base? Não tem volta.", default=False):
         raise typer.Abort()
     init_schema()
     with connection() as conn:
-        if colecao:
-            docs = conn.execute("DELETE FROM documents WHERE collection = %s", (colecao,)).rowcount
-            convs = conn.execute("DELETE FROM conversations WHERE collection = %s", (colecao,)).rowcount
-        else:
-            docs = conn.execute("SELECT count(*) AS n FROM documents").fetchone()["n"]
-            convs = conn.execute("SELECT count(*) AS n FROM conversations").fetchone()["n"]
-            conn.execute(
-                "TRUNCATE documents, chunks, conversations, conversation_messages, rag_config RESTART IDENTITY"
-            )
-    typer.secho(f"Apagado: {docs} documento(s) e {convs} conversa(s) de {alvo}.", fg="green")
+        docs = conn.execute("SELECT count(*) AS n FROM documents").fetchone()["n"]
+        convs = conn.execute("SELECT count(*) AS n FROM conversations").fetchone()["n"]
+        conn.execute("TRUNCATE documents, chunks, conversations, conversation_messages, rag_config RESTART IDENTITY")
+    typer.secho(f"Apagado: {docs} documento(s) e {convs} conversa(s).", fg="green")
 
 
 @app.command()
 def buscar(
     consulta: Annotated[str, typer.Argument()],
-    colecao: Annotated[Optional[str], typer.Option("--colecao", "-c")] = None,
     k: Annotated[int, typer.Option("-k", help="Quantidade de resultados.")] = 5,
 ) -> None:
     """Busca híbrida direto no banco (sem LLM), para depuração."""
@@ -215,7 +190,7 @@ def buscar(
 
     client = make_embedder()
     try:
-        hits = hybrid_search(consulta, client, collection=colecao, k=k)
+        hits = hybrid_search(consulta, client, k=k)
     finally:
         client.close()
     if not hits:
@@ -233,7 +208,6 @@ def buscar(
 @app.command()
 def perguntar(
     pergunta: Annotated[str, typer.Argument()],
-    colecao: Annotated[Optional[str], typer.Option("--colecao", "-c")] = None,
     conversa: Annotated[Optional[str], typer.Option("--conversa", help="conversa_id para continuar.")] = None,
     json_output: Annotated[bool, typer.Option("--json", help="Saída em JSON.")] = False,
 ) -> None:
@@ -245,7 +219,7 @@ def perguntar(
 
     client = make_embedder()
     try:
-        answer = Agent(client).ask(pergunta, collection=colecao, conversa_id=conversa)
+        answer = Agent(client).ask(pergunta, conversa_id=conversa)
     finally:
         client.close()
     if json_output:

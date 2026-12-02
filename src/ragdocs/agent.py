@@ -141,19 +141,13 @@ def sources_payload(fontes: dict[int, SearchHit]) -> list[dict]:
 
 
 def format_catalog(rows: list[dict], max_docs: int) -> str:
-    """Lista os documentos disponíveis, agrupados por coleção (rows ordenadas por coleção e título)."""
+    """Lista os documentos disponíveis, um por linha (até max_docs)."""
     if not rows:
         return EMPTY_CATALOG
-    groups: dict[str, list[str]] = {}
-    for row in rows:
-        groups.setdefault(row["collection"], []).append(row["title"] or row["source"])
-    lines, shown = [], 0
-    for collection, titles in groups.items():
-        visible = titles[: max(max_docs - shown, 0)]
-        shown += len(visible)
-        hidden = len(titles) - len(visible)
-        listed = "; ".join(visible) + (f"; e mais {hidden}" if hidden else "")
-        lines.append(f'- Coleção "{collection}" ({len(titles)} documento(s)): {listed or "…"}')
+    titles = [row["title"] or row["source"] for row in rows]
+    lines = [f"- {title}" for title in titles[:max_docs]]
+    if len(titles) > max_docs:
+        lines.append(f"- e mais {len(titles) - max_docs} documento(s)")
     return "\n".join(lines)
 
 
@@ -205,21 +199,16 @@ class Agent:
         self._http = http or httpx.Client(timeout=self.settings.ollama_timeout)
 
     # ------------------------------------------------------------------ prompt
-    def _knowledge_catalog(self, collection: str | None) -> str:
-        """Documentos prontos na base (da coleção pedida, ou de todas)."""
-        where, params = "WHERE status = 'pronto'", []
-        if collection:
-            where += " AND collection = %s"
-            params.append(collection)
+    def _knowledge_catalog(self) -> str:
+        """Documentos prontos na base."""
         with connection() as conn:
             rows = conn.execute(
-                f"SELECT collection, title, source FROM documents {where} ORDER BY collection, title, source",
-                params,
+                "SELECT title, source FROM documents WHERE status = 'pronto' ORDER BY title, source"
             ).fetchall()
         return format_catalog(rows, CATALOG_MAX_DOCS)
 
-    def _system_prompt(self, collection: str | None) -> str:
-        return build_system_prompt(self._knowledge_catalog(collection))
+    def _system_prompt(self) -> str:
+        return build_system_prompt(self._knowledge_catalog())
 
     # ------------------------------------------------------------------ histórico
     def _load_history(self, conversa_id: str | None) -> tuple[str, list[dict], int]:
@@ -235,15 +224,10 @@ class Agent:
             ).fetchall()
         return conversa_id, [r["content"] for r in rows], len(rows)
 
-    def _save_messages(
-        self, conversa_id: str, start_seq: int, messages: list[dict], collection: str | None = None
-    ) -> None:
+    def _save_messages(self, conversa_id: str, start_seq: int, messages: list[dict]) -> None:
         """Grava as mensagens novas do turno (append-only)."""
         with connection() as conn:
-            conn.execute(
-                "INSERT INTO conversations (id, collection) VALUES (%s, %s) ON CONFLICT (id) DO NOTHING",
-                (conversa_id, collection),
-            )
+            conn.execute("INSERT INTO conversations (id) VALUES (%s) ON CONFLICT (id) DO NOTHING", (conversa_id,))
             with conn.cursor() as cur:
                 cur.executemany(
                     "INSERT INTO conversation_messages (conversation_id, seq, role, content) "
@@ -256,12 +240,12 @@ class Agent:
             conn.execute("UPDATE conversations SET updated_at = now() WHERE id = %s", (conversa_id,))
 
     # ------------------------------------------------------------------ busca
-    def _run_search(self, consulta: str, collection: str | None, fontes: dict[int, SearchHit]) -> str:
+    def _run_search(self, consulta: str, fontes: dict[int, SearchHit]) -> str:
         consulta = (consulta or "").strip()
         if not consulta:
             return "Erro: informe o campo 'consulta'."
         try:
-            hits = hybrid_search(consulta, self.embedder, collection=collection)
+            hits = hybrid_search(consulta, self.embedder)
         except Exception as exc:
             log.exception("Falha na busca")
             return f"Erro ao consultar a base: {exc}"
@@ -315,10 +299,10 @@ class Agent:
         return f"ok ({model})"
 
     # ------------------------------------------------------------------ pergunta
-    def ask(self, pergunta: str, collection: str | None = None, conversa_id: str | None = None) -> AgentAnswer:
+    def ask(self, pergunta: str, conversa_id: str | None = None) -> AgentAnswer:
         settings = self.settings
         conversa_id, history, next_seq = self._load_history(conversa_id)
-        system = self._system_prompt(collection)
+        system = self._system_prompt()
         fontes: dict[int, SearchHit] = {}
         consulta = _initial_query(history, pergunta)
         buscas = [consulta]
@@ -328,7 +312,7 @@ class Agent:
         new_messages: list[dict] = [
             {"role": "user", "content": pergunta},
             {"role": "assistant", "content": "", "tool_calls": [_tool_call(consulta)]},
-            {"role": "tool", "tool_name": TOOL_NAME, "content": self._run_search(consulta, collection, fontes)},
+            {"role": "tool", "tool_name": TOOL_NAME, "content": self._run_search(consulta, fontes)},
         ]
         messages = _history_for_model(history) + list(new_messages)
 
@@ -356,7 +340,7 @@ class Agent:
                 if name == TOOL_NAME:
                     consulta = str(_parse_arguments(function.get("arguments")).get("consulta", ""))
                     buscas.append(consulta)
-                    text = self._run_search(consulta, collection, fontes)
+                    text = self._run_search(consulta, fontes)
                 else:
                     text = f"Erro: ferramenta desconhecida '{name}'."
                 tool_message = {"role": "tool", "tool_name": name or TOOL_NAME, "content": text}
@@ -370,7 +354,7 @@ class Agent:
         else:
             last["content"] = text
 
-        self._save_messages(conversa_id, next_seq, new_messages, collection)
+        self._save_messages(conversa_id, next_seq, new_messages)
         done_reason = data.get("done_reason")
         return AgentAnswer(
             resposta=text,

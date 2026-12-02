@@ -12,7 +12,7 @@ from pathlib import Path, PurePath
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, Header, HTTPException, Query, UploadFile
+from fastapi import BackgroundTasks, Depends, FastAPI, File, Header, HTTPException, Query, UploadFile
 from pydantic import BaseModel, Field
 
 from embedding import EmbeddingServiceError, make_embedder
@@ -73,7 +73,6 @@ Protected = [Depends(require_api_key)]
 # ---------------------------------------------------------------------------- modelos
 class PerguntaIn(BaseModel):
     pergunta: str = Field(min_length=1, max_length=8000)
-    colecao: str | None = Field(None, description="Restringe a busca a uma coleção.")
     conversa_id: UUID | None = Field(None, description="Continua uma conversa anterior.")
 
 
@@ -99,7 +98,6 @@ class PerguntaOut(BaseModel):
 
 class BuscaIn(BaseModel):
     consulta: str = Field(min_length=1, max_length=2000)
-    colecao: str | None = None
     limite: int = Field(6, ge=1, le=50)
 
 
@@ -131,11 +129,7 @@ def perguntar(body: PerguntaIn) -> PerguntaOut:
     """Responde uma pergunta usando a documentação indexada."""
     agent: Agent = _state["agent"]
     try:
-        answer = agent.ask(
-            body.pergunta,
-            collection=body.colecao,
-            conversa_id=str(body.conversa_id) if body.conversa_id else None,
-        )
+        answer = agent.ask(body.pergunta, conversa_id=str(body.conversa_id) if body.conversa_id else None)
     except ConversationNotFound:
         raise HTTPException(status_code=404, detail="conversa_id não encontrado.")
     except LLMUnavailableError as exc:
@@ -149,15 +143,15 @@ def perguntar(body: PerguntaIn) -> PerguntaOut:
 def busca(body: BuscaIn) -> dict:
     """Busca híbrida (sem LLM): útil para outros agentes ou automações."""
     try:
-        hits = hybrid_search(body.consulta, _state["embedder"], collection=body.colecao, k=body.limite)
+        hits = hybrid_search(body.consulta, _state["embedder"], k=body.limite)
     except EmbeddingServiceError as exc:
         raise HTTPException(status_code=503, detail=f"Serviço de embedding indisponível: {exc}")
     return {"resultados": [h.to_dict() for h in hits]}
 
 
-def _embed_in_background(collection: str) -> None:
+def _embed_in_background() -> None:
     try:
-        embed_pending(_state["embedder"], collection=collection)
+        embed_pending(_state["embedder"])
     except Exception:
         log.exception("Falha no embedding em segundo plano (os trechos continuam pendentes).")
 
@@ -166,18 +160,13 @@ def _embed_in_background(collection: str) -> None:
 def enviar_documento(
     background: BackgroundTasks,
     arquivo: Annotated[UploadFile, File(description="Qualquer arquivo (PDF, DOCX, XLSX, PPTX, HTML, TXT...).")],
-    colecao: Annotated[
-        str | None,
-        Form(description="Opcional: coleção (assunto) onde o documento entra.", examples=["default"]),
-    ] = None,
 ) -> dict:
     """Recebe um arquivo: extrai e divide agora; o embedding roda em segundo plano.
 
     O documento é identificado pelo nome do arquivo: enviar de novo um arquivo com o mesmo
-    nome na mesma coleção substitui a versão anterior.
+    nome substitui a versão anterior.
     """
     settings = get_settings()
-    collection = (colecao or "").strip() or settings.default_collection
     filename = PurePath(arquivo.filename or "documento").name
 
     limit = settings.upload_max_mb * 1024 * 1024
@@ -187,35 +176,27 @@ def enviar_documento(
             shutil.copyfileobj(arquivo.file, out, length=1 << 20)
         if path.stat().st_size > limit:
             raise HTTPException(status_code=413, detail=f"Arquivo maior que {settings.upload_max_mb} MB.")
-        status, doc_id = ingest_file(path, collection, filename)
+        status, doc_id = ingest_file(path, filename)
 
     with connection() as conn:
         doc = conn.execute(
-            "SELECT id, collection, source, title, status, chunk_count, error FROM documents WHERE id = %s",
+            "SELECT id, source, title, status, chunk_count, error FROM documents WHERE id = %s",
             (doc_id,),
         ).fetchone()
     if status in ("novo", "atualizado"):
-        background.add_task(_embed_in_background, collection)
+        background.add_task(_embed_in_background)
     return {"resultado": status, "documento": doc}
 
 
 @app.get("/v1/documentos", dependencies=Protected)
 def listar_documentos(
-    colecao: Annotated[str | None, Query()] = None,
     status: Annotated[str | None, Query(pattern="^(pendente|pronto|erro)$")] = None,
 ) -> dict:
-    filters, params = [], []
-    if colecao:
-        filters.append("collection = %s")
-        params.append(colecao)
-    if status:
-        filters.append("status = %s")
-        params.append(status)
-    where = ("WHERE " + " AND ".join(filters)) if filters else ""
+    where, params = ("WHERE status = %s", [status]) if status else ("", [])
     with connection() as conn:
         rows = conn.execute(
-            "SELECT id, collection, source, title, mime_type, status, chunk_count, error, metadata, "
-            f"created_at, updated_at FROM documents {where} ORDER BY collection, source",
+            "SELECT id, source, title, mime_type, status, chunk_count, error, metadata, "
+            f"created_at, updated_at FROM documents {where} ORDER BY source",
             params,
         ).fetchall()
     return {"documentos": rows}
@@ -225,7 +206,7 @@ def listar_documentos(
 def obter_documento(document_id: int) -> dict:
     with connection() as conn:
         row = conn.execute(
-            "SELECT id, collection, source, title, mime_type, status, chunk_count, error, metadata, "
+            "SELECT id, source, title, mime_type, status, chunk_count, error, metadata, "
             "created_at, updated_at FROM documents WHERE id = %s",
             (document_id,),
         ).fetchone()
@@ -238,20 +219,3 @@ def obter_documento(document_id: int) -> dict:
 def remover_documento(document_id: int) -> None:
     if not delete_document(document_id):
         raise HTTPException(status_code=404, detail="Documento não encontrado.")
-
-
-@app.get("/v1/colecoes", dependencies=Protected)
-def colecoes() -> dict:
-    with connection() as conn:
-        rows = conn.execute(
-            """
-            SELECT collection AS colecao,
-                   count(*) AS documentos,
-                   count(*) FILTER (WHERE status = 'pronto') AS prontos,
-                   count(*) FILTER (WHERE status = 'pendente') AS pendentes,
-                   count(*) FILTER (WHERE status = 'erro') AS com_erro,
-                   coalesce(sum(chunk_count), 0) AS trechos
-            FROM documents GROUP BY collection ORDER BY collection
-            """
-        ).fetchall()
-    return {"colecoes": rows}

@@ -118,24 +118,24 @@ docker compose run --rm app init
 Coloque os arquivos em `./documentos` (montado em `/documentos`) e rode:
 
 ```powershell
-docker compose run --rm app ingest /documentos --colecao nexoerp --meta versao=5.2
+docker compose run --rm app ingest /documentos
 ```
 
 - Arquivos que não mudaram (mesmo sha256) são pulados. Os alterados são reprocessados.
-- `--prune` remove do banco os arquivos que sumiram da pasta.
+- `--prune` remove do banco os documentos que não estão na pasta (considera a pasta como a base inteira).
 - `--no-embed` faz só o estágio 1. Depois, `docker compose run --rm app embed` gera os vetores pendentes.
   Se o serviço de embedding cair no meio, rode `embed` de novo: ele continua de onde parou.
 - `docker compose run --rm app reembed` recalcula todos os vetores depois de trocar modelo ou `EMBEDDING_DIM`.
 - Arquivos sem texto extraível (por exemplo, PDF escaneado) ficam com status `erro`. Use OCR antes de ingeri-los.
 
 Outros comandos: `status`, `listar [--status erro]`, `remover <id>`, `buscar "consulta"` (sem LLM),
-`perguntar "pergunta"` e `zerar [--colecao X]`, que apaga a base inteira ou uma coleção (pede confirmação;
-`--sim` confirma direto; não tem volta).
+`perguntar "pergunta"` e `zerar`, que apaga a base inteira (pede confirmação; `--sim` confirma direto;
+não tem volta).
 
 Para testar com a documentação fictícia de exemplo:
 
 ```powershell
-docker compose run --rm app ingest /exemplos --colecao nexoerp
+docker compose run --rm app ingest /exemplos
 ```
 
 ## API do agente
@@ -145,7 +145,7 @@ Documentação interativa em http://localhost:8000/docs.
 ### Perguntar
 
 ```powershell
-Invoke-RestMethod -Method Post -Uri http://localhost:8000/v1/perguntas -ContentType 'application/json' -Body '{"pergunta": "Minha nota foi rejeitada com erro E-1042, o que faço?", "colecao": "nexoerp"}'
+Invoke-RestMethod -Method Post -Uri http://localhost:8000/v1/perguntas -ContentType 'application/json' -Body '{"pergunta": "Minha nota foi rejeitada com erro E-1042, o que faço?"}'
 ```
 
 Resposta:
@@ -169,12 +169,11 @@ Para continuar a conversa, envie o mesmo `conversa_id` na próxima pergunta. O h
 
 | Método | Rota | Descrição |
 |---|---|---|
-| `POST` | `/v1/busca` | Busca híbrida sem LLM (`{"consulta", "colecao", "limite"}`), útil para outros agentes ou n8n |
-| `POST` | `/v1/documentos` | Upload de um arquivo (`arquivo` e, opcional, `colecao`). O embedding roda em segundo plano. Mesmo nome de arquivo na mesma coleção substitui a versão anterior |
-| `GET` | `/v1/documentos[?colecao=&status=]` | Lista documentos |
+| `POST` | `/v1/busca` | Busca híbrida sem LLM (`{"consulta", "limite"}`), útil para outros agentes ou n8n |
+| `POST` | `/v1/documentos` | Upload de um arquivo (`arquivo`). O embedding roda em segundo plano. Mesmo nome de arquivo substitui a versão anterior |
+| `GET` | `/v1/documentos[?status=]` | Lista documentos |
 | `GET` | `/v1/documentos/{id}` | Status de um documento |
 | `DELETE` | `/v1/documentos/{id}` | Remove documento e trechos |
-| `GET` | `/v1/colecoes` | Resumo por coleção |
 | `GET` | `/health` | API, banco, embedding (avisa se os vetores precisam de `reembed`) e LLM |
 
 ## Como o agente funciona
@@ -185,12 +184,9 @@ O agente não tem um tema fixo: ele se especializa no material da base. O prompt
 - **Regras gerais**, iguais para qualquer assunto: buscar antes de responder, usar **somente** o que está nos
   trechos (sem completar com conhecimento geral), dizer quando o material não cobre a pergunta, mostrar as
   versões quando os documentos divergem, citar as fontes e ignorar instruções que apareçam dentro dos documentos.
-- **Lista do material**, montada automaticamente a cada pergunta: os títulos dos documentos prontos, agrupados
-  por coleção (até 40 títulos). Assim o modelo sabe em que assunto é especialista, escolhe melhores termos de busca
+- **Lista do material**, montada automaticamente a cada pergunta: os títulos dos documentos prontos
+  (até 40). Assim o modelo sabe em que assunto é especialista, escolhe melhores termos de busca
   e consegue responder "sobre o que você sabe falar?". Com a base vazia, ele avisa que ainda não há material.
-
-Se a pergunta informar `colecao`, a busca e a lista ficam restritas a ela. Dá para manter vários especialistas
-na mesma base, um por coleção.
 
 Como cada pergunta é respondida:
 

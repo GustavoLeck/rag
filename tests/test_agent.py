@@ -10,7 +10,7 @@ from ragdocs.agent import TOOL_NAME, Agent, LLMUnavailableError, _history_for_mo
 from ragdocs.search import SearchHit
 
 HIT = SearchHit(
-    chunk_id=7, document_id=1, collection="nexoerp", title="FAQ Fiscal", source="faq-fiscal.html",
+    chunk_id=7, document_id=1, title="FAQ Fiscal", source="faq-fiscal.html",
     heading="E-1042", content="O erro E-1042 indica certificado vencido.", score=0.03,
     similarity=0.6, semantic_rank=1, keyword_rank=1,
 )
@@ -45,13 +45,13 @@ class FakeOllama:
 def env(monkeypatch):
     saved = {}
     monkeypatch.setattr(Agent, "_load_history", lambda self, cid: ("conv-9", [], 0))
-    monkeypatch.setattr(Agent, "_knowledge_catalog", lambda self, col: '- Coleção "teste" (1 documento(s)): Política de Férias')
+    monkeypatch.setattr(Agent, "_knowledge_catalog", lambda self: "- Política de Férias")
     monkeypatch.setattr(
-        Agent, "_save_messages", lambda self, cid, seq, msgs, col=None: saved.update(cid=cid, msgs=msgs, col=col)
+        Agent, "_save_messages", lambda self, cid, seq, msgs: saved.update(cid=cid, msgs=msgs)
     )
     searches = []
 
-    def fake_search(query, embedder, collection=None):
+    def fake_search(query, embedder):
         searches.append(query)
         return [HIT]
 
@@ -65,7 +65,7 @@ def test_initial_search_then_refinement_then_answer(env):
         (200, _reply(tool_calls=[{"function": {"name": TOOL_NAME, "arguments": {"consulta": "certificado A1"}}}])),
         (200, _reply("<think>ok</think>Instale o novo certificado A1.\n\nFontes: [FAQ Fiscal — E-1042]")),
     )
-    answer = Agent(embedder=None, http=fake.client()).ask("Erro E-1042?", collection="nexoerp")
+    answer = Agent(embedder=None, http=fake.client()).ask("Erro E-1042?")
 
     assert answer.resposta == "Instale o novo certificado A1.\n\nFontes: [FAQ Fiscal — E-1042]"
     assert searches == ["Erro E-1042?", "certificado A1"]

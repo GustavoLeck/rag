@@ -40,7 +40,6 @@ class Settings(BaseSettings):
     # API HTTP
     api_key: str | None = None  # se definida, exige o header X-API-Key
     upload_max_mb: int = 50
-    default_collection: str = "default"
 
     @field_validator("text_search_config")
     @classmethod
