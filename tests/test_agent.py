@@ -59,7 +59,7 @@ def agent_env(monkeypatch):
     saved = {}
     monkeypatch.setattr(SupportAgent, "_load_history", lambda self, cid, col: ("conv-1", [], 0))
     monkeypatch.setattr(
-        SupportAgent, "_save_messages", lambda self, cid, seq, msgs: saved.update(cid=cid, seq=seq, msgs=msgs)
+        SupportAgent, "_save_messages", lambda self, cid, seq, msgs, col=None: saved.update(cid=cid, seq=seq, msgs=msgs, col=col)
     )
     hit = SearchHit(
         chunk_id=7, document_id=1, collection="nexoerp", title="FAQ Fiscal", source="faq-fiscal.html",

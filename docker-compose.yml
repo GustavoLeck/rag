@@ -2,7 +2,8 @@ name: ragdocs
 
 # Dois serviços:
 #   voyage -> serviço de embedding (pasta voyage/, modelo aberto voyage-4-nano rodando local)
-#   app    -> API do agente (Claude) + CLI de ingestão; conecta no Postgres pela rede postgreNet
+#   app    -> API do agente + CLI de ingestão; conecta no Postgres pela rede postgreNet
+#             e no LLM (Ollama no Windows, ou Claude pela API)
 services:
   voyage:
     build: ./voyage
@@ -33,6 +34,10 @@ services:
     env_file: .env
     environment:
       EMBEDDINGS_URL: http://voyage:8000
+      # Ollama instalado no Windows (host). Dentro do container, o host é host.docker.internal.
+      OLLAMA_URL: ${OLLAMA_URL_DOCKER:-http://host.docker.internal:11434}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     depends_on:
       voyage:
         condition: service_healthy

@@ -12,7 +12,7 @@ import typer
 
 from .config import get_settings
 
-app = typer.Typer(help="RAG de documentação de suporte (Postgres + pgvector + voyage-4-nano + Claude).",
+app = typer.Typer(help="RAG de documentação de suporte (Postgres + pgvector + voyage-4-nano + Ollama/Claude).",
                   no_args_is_help=True, add_completion=False)
 
 
@@ -212,15 +212,15 @@ def perguntar(
     conversa: Annotated[Optional[str], typer.Option("--conversa", help="conversa_id para continuar.")] = None,
     json_output: Annotated[bool, typer.Option("--json", help="Saída em JSON.")] = False,
 ) -> None:
-    """Pergunta ao agente (Claude + RAG) pelo terminal."""
+    """Pergunta ao agente (LLM + RAG) pelo terminal."""
     from dataclasses import asdict
 
-    from .agent import SupportAgent
+    from .agent import make_agent
     from .embeddings import EmbeddingClient
 
     client = EmbeddingClient()
     try:
-        answer = SupportAgent(client).ask(pergunta, collection=colecao, conversa_id=conversa)
+        answer = make_agent(client).ask(pergunta, collection=colecao, conversa_id=conversa)
     finally:
         client.close()
     if json_output:

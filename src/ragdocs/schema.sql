@@ -53,6 +53,9 @@ CREATE TABLE IF NOT EXISTS conversations (
     updated_at timestamptz NOT NULL DEFAULT now()
 );
 
+-- Provedor do LLM da conversa (o formato das mensagens gravadas depende dele).
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS provider text NOT NULL DEFAULT 'anthropic';
+
 CREATE TABLE IF NOT EXISTS conversation_messages (
     conversation_id uuid        NOT NULL REFERENCES conversations (id) ON DELETE CASCADE,
     seq             integer     NOT NULL,

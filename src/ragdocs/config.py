@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from functools import lru_cache
+from typing import Literal
 
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -30,7 +31,20 @@ class Settings(BaseSettings):
     search_candidates: int = 40  # candidatos por método antes da fusão (RRF)
     search_top_k: int = 6
 
-    # Agente (Claude)
+    # Agente: provedor do LLM que escreve as respostas
+    llm_provider: Literal["ollama", "anthropic"] = "ollama"
+
+    # Ollama (modelo local, gratuito)
+    ollama_url: str = "http://localhost:11434"
+    ollama_model: str = "qwen3:8b"
+    ollama_num_ctx: int = 12288  # janela de contexto em tokens (padrão do Ollama é pequeno demais para RAG)
+    ollama_think: str = "false"  # true | false | valor do modelo (ex.: low) | vazio = padrão do modelo
+    ollama_temperature: float = 0.2
+    ollama_keep_alive: str = "30m"  # tempo que o modelo fica carregado na GPU após o uso
+    ollama_timeout: float = 600.0
+    ollama_max_tool_rounds: int = 2
+
+    # Claude (API paga da Anthropic)
     claude_model: str = "claude-opus-5-5"
     claude_effort: str = "medium"  # low | medium | high | xhigh | max
     claude_max_tokens: int = 16000
@@ -60,6 +74,18 @@ class Settings(BaseSettings):
     @classmethod
     def _empty_is_none(cls, value: str | None) -> str | None:
         return value or None
+
+    @property
+    def ollama_think_value(self) -> bool | str | None:
+        """Valor do campo `think` da API do Ollama (None = não enviar, usa o padrão do modelo)."""
+        value = self.ollama_think.strip().lower()
+        if not value:
+            return None
+        if value in ("true", "1", "yes", "sim"):
+            return True
+        if value in ("false", "0", "no", "nao", "não"):
+            return False
+        return value
 
 
 @lru_cache

@@ -17,7 +17,14 @@ import anthropic
 from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, Header, HTTPException, Query, UploadFile
 from pydantic import BaseModel, Field
 
-from .agent import AgentConfigError, ConversationNotFound, SupportAgent
+from .agent import (
+    AgentConfigError,
+    BaseAgent,
+    ConversationNotFound,
+    ConversationProviderMismatch,
+    LLMUnavailableError,
+    make_agent,
+)
 from .config import get_settings
 from .db import close_pool, connection, init_schema
 from .embeddings import EmbeddingClient, EmbeddingServiceError
@@ -42,7 +49,8 @@ async def lifespan(_: FastAPI):
         log.warning("Serviço de embedding indisponível na inicialização: %s", exc)
     init_schema(model)
     _state["embedder"] = embedder
-    _state["agent"] = SupportAgent(embedder)
+    _state["agent"] = make_agent(embedder)
+    log.info("Provedor do agente: %s", _state["agent"].health())
     yield
     embedder.close()
     close_pool()
@@ -52,7 +60,7 @@ async def lifespan(_: FastAPI):
 app = FastAPI(
     title="ragdocs — agente de suporte",
     version="0.1.0",
-    description="Perguntas respondidas com a documentação indexada (PostgreSQL + pgvector + voyage-4-nano + Claude).",
+    description="Perguntas respondidas com a documentação indexada (PostgreSQL + pgvector + voyage-4-nano + Ollama/Claude).",
     lifespan=lifespan,
 )
 
@@ -115,13 +123,14 @@ def health() -> dict:
         result["embedding"] = f"ok ({info.get('modelo')})"
     except Exception as exc:
         result["embedding"] = f"erro: {exc}"
+    result["llm"] = _state["agent"].health()
     return result
 
 
 @app.post("/v1/perguntas", response_model=PerguntaOut, dependencies=Protected)
 def perguntar(body: PerguntaIn) -> PerguntaOut:
     """Responde uma pergunta usando a documentação indexada."""
-    agent: SupportAgent = _state["agent"]
+    agent: BaseAgent = _state["agent"]
     try:
         answer = agent.ask(
             body.pergunta,
@@ -130,7 +139,9 @@ def perguntar(body: PerguntaIn) -> PerguntaOut:
         )
     except ConversationNotFound:
         raise HTTPException(status_code=404, detail="conversa_id não encontrado.")
-    except AgentConfigError as exc:
+    except ConversationProviderMismatch as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except (AgentConfigError, LLMUnavailableError) as exc:
         raise HTTPException(status_code=503, detail=str(exc))
     except EmbeddingServiceError as exc:
         raise HTTPException(status_code=503, detail=f"Serviço de embedding indisponível: {exc}")

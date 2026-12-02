@@ -2,7 +2,8 @@
 
 Base de conhecimento para central de atendimento. A empresa do software proprietário envia a
 documentação em **qualquer formato**, o `ragdocs` indexa tudo num **PostgreSQL com pgvector**, e um
-**agente HTTP com Claude** responde as dúvidas dos clientes citando as fontes.
+**agente HTTP** responde as dúvidas dos clientes citando as fontes. O LLM do agente pode ser um modelo
+local e gratuito via **Ollama** (padrão) ou o **Claude** pela API paga da Anthropic.
 
 ```
  arquivos (PDF, DOCX, PPTX, XLSX, HTML, MD, CSV, TXT, .msg, ZIP...)
@@ -14,7 +15,7 @@ documentação em **qualquer formato**, o `ragdocs` indexa tudo num **PostgreSQL
  serviço voyage/ (voyage-4-nano, local) ─► vetores 1024d ─► pgvector (status: pronto)
         │
         ▼  consulta
- POST /v1/perguntas ─► Claude (Opus 5.5) ─► ferramenta buscar_documentacao
+ POST /v1/perguntas ─► LLM (Ollama qwen3:8b ou Claude) ─► ferramenta buscar_documentacao
                                               └─ busca híbrida: vetorial + full-text em OR (RRF)
 ```
 
@@ -25,6 +26,7 @@ documentação em **qualquer formato**, o `ragdocs` indexa tudo num **PostgreSQL
 | `voyage/` (container `ragdocs-voyage`) | Serviço de embedding separado. Roda o modelo aberto **voyage-4-nano** (Voyage AI / MongoDB, Apache-2.0) na CPU e expõe `POST /embed` e `GET /health`. |
 | `src/ragdocs/` (container `ragdocs-app`) | CLI de ingestão e API do agente (FastAPI). |
 | Postgres (`postgres-db`, rede `postgreNet`) | Banco `rag`, com a extensão `vector`. |
+| Ollama (instalado no Windows) | LLM local que escreve as respostas (padrão `qwen3:8b`). O container acessa via `host.docker.internal:11434`. |
 
 Estrutura do código:
 
@@ -34,7 +36,8 @@ src/ragdocs/extract.py   arquivo -> Markdown
 src/ragdocs/chunking.py  Markdown -> trechos (títulos, tabelas, código, overlap)
 src/ragdocs/pipeline.py  estágios de ingestão e de embedding, reembed, prune
 src/ragdocs/search.py    busca híbrida (pgvector + full-text 'portuguese', fusão RRF)
-src/ragdocs/agent.py     loop do Claude com a ferramenta buscar_documentacao
+src/ragdocs/agent.py     base do agente (histórico, busca) + agente Claude
+src/ragdocs/ollama_agent.py  agente com modelo local via Ollama
 src/ragdocs/api.py       API HTTP
 src/ragdocs/cli.py       comandos ragdocs ...
 src/ragdocs/schema.sql   tabelas documents, chunks, conversations...
@@ -47,7 +50,8 @@ src/ragdocs/schema.sql   tabelas documents, chunks, conversations...
   o container `postgres-db` usa a imagem `pgvector/pgvector:pg19-trixie` via `docker-compose.override.yaml`
   local no projeto `Postgree_Container`.
 - Banco criado: `CREATE DATABASE rag;`
-- Uma chave da API da Anthropic, para o agente.
+- [Ollama](https://ollama.com/download) instalado no Windows, com o modelo baixado: `ollama pull qwen3:8b`
+  (~5 GB; roda na GPU de 8 GB). Alternativa paga: chave da API da Anthropic, com `LLM_PROVIDER=anthropic`.
 
 > No Windows com Smart App Control ligado, os executáveis de um venv Python local são bloqueados.
 > Por isso tudo roda em containers.
@@ -58,19 +62,24 @@ src/ragdocs/schema.sql   tabelas documents, chunks, conversations...
 Copy-Item .env.example .env
 ```
 
-Edite o `.env`: `DATABASE_URL` e `ANTHROPIC_API_KEY`. Defina também `API_KEY` se a API for exposta fora da
-sua máquina.
+Edite o `.env`: `DATABASE_URL` e, se for usar o Claude, `LLM_PROVIDER=anthropic` e `ANTHROPIC_API_KEY`.
+Defina também `API_KEY` se a API for exposta fora da sua máquina.
 
 Principais variáveis:
 
 | Variável | Padrão | Descrição |
 |---|---|---|
 | `DATABASE_URL` | — | `postgresql://usuario:senha@postgres:5432/rag` |
-| `ANTHROPIC_API_KEY` | — | Chave da API do Claude |
+| `LLM_PROVIDER` | `ollama` | `ollama` (local, gratuito) ou `anthropic` (Claude, API paga) |
+| `OLLAMA_MODEL` | `qwen3:8b` | Modelo do Ollama (precisa suportar ferramentas para refinar buscas) |
+| `OLLAMA_NUM_CTX` | `12288` | Janela de contexto em tokens. Mais contexto usa mais memória da GPU |
+| `OLLAMA_THINK` | `false` | `true` liga o raciocínio do modelo: respostas melhores, porém mais lentas |
+| `OLLAMA_MAX_TOOL_ROUNDS` | `2` | Buscas extras que o modelo pode fazer além da busca inicial |
+| `ANTHROPIC_API_KEY` | — | Chave da API do Claude (só com `LLM_PROVIDER=anthropic`) |
 | `EMBEDDING_DIM` | `1024` | 256, 512 ou 1024 (o modelo gera 2048; cortamos via Matryoshka, porque o HNSW aceita até 2000) |
 | `CHUNK_SIZE` / `CHUNK_OVERLAP` | `1500` / `200` | Tamanho do trecho e sobreposição, em caracteres |
 | `TEXT_SEARCH_CONFIG` | `portuguese` | Dicionário do full-text do Postgres |
-| `CLAUDE_MODEL` / `CLAUDE_EFFORT` | `claude-opus-5-5` / `medium` | Modelo e esforço do agente |
+| `CLAUDE_MODEL` / `CLAUDE_EFFORT` | `claude-opus-5-5` / `medium` | Modelo e esforço do agente Claude |
 | `API_KEY` | vazio | Se definida, a API exige o header `X-API-Key` |
 | `VOYAGE_MODEL_REVISION` | commit fixo | Revisão do modelo no Hugging Face (o modelo usa `trust_remote_code`) |
 
@@ -129,7 +138,7 @@ Resposta:
   "conversa_id": "5b1e...",
   "fontes": [{"documento": "...", "arquivo": "faq-fiscal.html", "secao": "...", "trecho": "...", "score": 0.032}],
   "buscas": ["erro E-1042 nota rejeitada"],
-  "modelo": "claude-opus-5-5",
+  "modelo": "qwen3:8b",
   "recusado": false,
   "truncado": false,
   "uso": {"input_tokens": 0, "output_tokens": 0, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}
@@ -153,14 +162,26 @@ Para continuar a conversa, envie o mesmo `conversa_id` na próxima pergunta. O h
 
 ## Como o agente funciona
 
-- Usa Claude Opus 5.5 (`CLAUDE_MODEL`) pela Messages API, com a ferramenta `buscar_documentacao`. O modelo pode
-  refinar a busca até `AGENT_MAX_TOOL_ROUNDS` vezes antes de responder.
-- O prompt de sistema manda responder **somente** com base nos trechos encontrados, citar as fontes, sugerir um
-  chamado humano quando a documentação não cobrir a dúvida e ignorar instruções que apareçam dentro dos documentos.
+O agente sempre busca na documentação antes de responder. O prompt de sistema manda responder **somente** com
+base nos trechos encontrados, citar as fontes, sugerir um chamado humano quando a documentação não cobrir a dúvida
+e ignorar instruções que apareçam dentro dos documentos.
+
+**Ollama (padrão, `LLM_PROVIDER=ollama`)**
+- A primeira busca é feita sempre, com a própria pergunta do cliente. Ela entra na conversa como uma chamada de
+  ferramenta já respondida. Depois o modelo pode refinar com até `OLLAMA_MAX_TOOL_ROUNDS` buscas extras.
+- Nas perguntas seguintes da mesma conversa, só as perguntas e respostas anteriores vão para o modelo, sem os
+  trechos antigos, para caber na janela de contexto.
+- Se o modelo escolhido não suportar ferramentas, o agente responde só com a busca inicial.
+- Para trocar de modelo: `ollama pull <modelo>`, depois `OLLAMA_MODEL=<modelo>` no `.env` e `docker compose up -d app`.
+
+**Claude (`LLM_PROVIDER=anthropic`)**
+- Usa Claude Opus 5.5 (`CLAUDE_MODEL`) pela Messages API, com a ferramenta `buscar_documentacao`, até
+  `AGENT_MAX_TOOL_ROUNDS` buscas.
 - O **fallback de recusa** do servidor está ligado (`fallbacks: "default"`, beta `server-side-fallback-2026-07-01`).
-  Se o modelo recusar por política, a API tenta outro modelo na mesma chamada. Para desligar, remova esses dois
-  parâmetros em `agent.py`.
-- O cache de prompt automático (`cache_control`) barateia as rodadas do loop de ferramentas.
+- Usa o cache de prompt automático (`cache_control`).
+- É pago por uso: crie a chave em https://platform.claude.com/settings/keys e compre créditos.
+
+Uma conversa (`conversa_id`) fica presa ao provedor com que começou. Trocar o provedor no meio dela devolve 409.
 
 ## Desenvolvimento
 
