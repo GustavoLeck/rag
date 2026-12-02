@@ -12,7 +12,7 @@ local e gratuito via **Ollama** (padrão) ou o **Claude** pela API paga da Anthr
  extração para Markdown (markitdown) ─► chunks por seção/título ─► Postgres (status: pendente)
         │
         ▼  estágio 2 — embedding (ragdocs embed)
- serviço voyage/ (voyage-4-nano, local) ─► vetores 1024d ─► pgvector (status: pronto)
+ voyage-4-nano no Ollama (GPU) ou no serviço voyage/ (CPU) ─► vetores 1024d ─► pgvector (status: pronto)
         │
         ▼  consulta
  POST /v1/perguntas ─► LLM (Ollama qwen3:8b ou Claude) ─► ferramenta buscar_documentacao
@@ -23,10 +23,10 @@ local e gratuito via **Ollama** (padrão) ou o **Claude** pela API paga da Anthr
 
 | Pasta / serviço | O que faz |
 |---|---|
-| `voyage/` (container `ragdocs-voyage`) | Serviço de embedding separado. Roda o modelo aberto **voyage-4-nano** (Voyage AI / MongoDB, Apache-2.0) na CPU e expõe `POST /embed` e `GET /health`. |
 | `src/ragdocs/` (container `ragdocs-app`) | CLI de ingestão e API do agente (FastAPI). |
 | Postgres (`postgres-db`, rede `postgreNet`) | Banco `rag`, com a extensão `vector`. |
-| Ollama (instalado no Windows) | LLM local que escreve as respostas (padrão `qwen3:8b`). O container acessa via `host.docker.internal:11434`. |
+| Ollama (instalado no Windows) | Roda os dois modelos na GPU: o embedding **voyage-4-nano** (Voyage AI / MongoDB, Apache-2.0, versão GGUF) e o LLM do agente (`qwen3:8b`). O container acessa via `host.docker.internal:11434`. |
+| `voyage/` (container `ragdocs-voyage`, opcional) | Alternativa de embedding na CPU: o mesmo voyage-4-nano com sentence-transformers (`POST /embed`, `GET /health`). Só sobe com o profile `voyage`. |
 
 Estrutura do código:
 
@@ -34,6 +34,7 @@ Estrutura do código:
 voyage/app.py            serviço de embedding (sentence-transformers, prompts de query/documento, Matryoshka)
 src/ragdocs/extract.py   arquivo -> Markdown
 src/ragdocs/chunking.py  Markdown -> trechos (títulos, tabelas, código, overlap)
+src/ragdocs/embeddings.py   clientes de embedding (Ollama ou serviço voyage/)
 src/ragdocs/pipeline.py  estágios de ingestão e de embedding, reembed, prune
 src/ragdocs/search.py    busca híbrida (pgvector + full-text 'portuguese', fusão RRF)
 src/ragdocs/agent.py     base do agente (histórico, busca) + agente Claude
@@ -50,8 +51,15 @@ src/ragdocs/schema.sql   tabelas documents, chunks, conversations...
   o container `postgres-db` usa a imagem `pgvector/pgvector:pg19-trixie` via `docker-compose.override.yaml`
   local no projeto `Postgree_Container`.
 - Banco criado: `CREATE DATABASE rag;`
-- [Ollama](https://ollama.com/download) instalado no Windows, com o modelo baixado: `ollama pull qwen3:8b`
-  (~5 GB; roda na GPU de 8 GB). Alternativa paga: chave da API da Anthropic, com `LLM_PROVIDER=anthropic`.
+- [Ollama](https://ollama.com/download) **0.40.7 ou mais novo** instalado no Windows, com os modelos baixados:
+
+  ```powershell
+  ollama pull hf.co/MongoDB/voyage-4-nano-GGUF:Q8_0
+  ollama pull qwen3:8b
+  ```
+
+  O embedding tem 374 MB e o LLM ~5 GB; os dois rodam numa GPU de 8 GB. Alternativa paga para o agente:
+  chave da API da Anthropic, com `LLM_PROVIDER=anthropic`.
 
 > No Windows com Smart App Control ligado, os executáveis de um venv Python local são bloqueados.
 > Por isso tudo roda em containers.
@@ -76,6 +84,9 @@ Principais variáveis:
 | `OLLAMA_THINK` | `false` | `true` liga o raciocínio do modelo: respostas melhores, porém mais lentas |
 | `OLLAMA_MAX_TOOL_ROUNDS` | `2` | Buscas extras que o modelo pode fazer além da busca inicial |
 | `ANTHROPIC_API_KEY` | — | Chave da API do Claude (só com `LLM_PROVIDER=anthropic`) |
+| `EMBEDDING_PROVIDER` | `ollama` | `ollama` (voyage-4-nano no Ollama, GPU) ou `voyage` (serviço `voyage/`, CPU). Ao trocar, rode `reembed` |
+| `OLLAMA_EMBEDDING_MODEL` | `hf.co/MongoDB/voyage-4-nano-GGUF:Q8_0` | Modelo de embedding no Ollama |
+| `OLLAMA_EMBEDDING_NUM_GPU` | vazio | `0` roda o embedding na CPU e deixa a GPU só para o LLM |
 | `EMBEDDING_DIM` | `1024` | 256, 512 ou 1024 (o modelo gera 2048; cortamos via Matryoshka, porque o HNSW aceita até 2000) |
 | `CHUNK_SIZE` / `CHUNK_OVERLAP` | `1500` / `200` | Tamanho do trecho e sobreposição, em caracteres |
 | `TEXT_SEARCH_CONFIG` | `portuguese` | Dicionário do full-text do Postgres |
@@ -89,8 +100,12 @@ Principais variáveis:
 docker compose up -d --build
 ```
 
-Na primeira subida, o serviço `voyage` baixa o modelo (~700 MB) para o volume `voyage-models`.
-O `app` só sobe depois que o embedding está saudável.
+Com `EMBEDDING_PROVIDER=ollama` (padrão), só o container `app` sobe. A primeira chamada ao voyage-4-nano no
+Ollama pode levar alguns minutos enquanto ele prepara a GPU; depois, cada lote leva décimos de segundo.
+
+Para usar o serviço `voyage/` na CPU: `EMBEDDING_PROVIDER=voyage` e `COMPOSE_PROFILES=voyage` no `.env`,
+depois `docker compose up -d --build` e `docker compose run --rm app reembed`. Na primeira subida ele baixa o
+modelo (~700 MB) para o volume `voyage-models`.
 
 ```powershell
 docker compose run --rm app init
@@ -158,7 +173,7 @@ Para continuar a conversa, envie o mesmo `conversa_id` na próxima pergunta. O h
 | `GET` | `/v1/documentos/{id}` | Status de um documento |
 | `DELETE` | `/v1/documentos/{id}` | Remove documento e trechos |
 | `GET` | `/v1/colecoes` | Resumo por coleção |
-| `GET` | `/health` | API, banco e serviço de embedding |
+| `GET` | `/health` | API, banco, embedding (avisa se os vetores precisam de `reembed`) e LLM |
 
 ## Como o agente funciona
 
@@ -189,8 +204,9 @@ Uma conversa (`conversa_id`) fica presa ao provedor com que começou. Trocar o p
 docker compose run --rm --no-deps --entrypoint pytest app -q
 ```
 
-Teste direto do serviço de embedding:
+Teste direto do embedding no Ollama (deve imprimir `1024`):
 
 ```powershell
-Invoke-RestMethod -Method Post -Uri http://localhost:8001/embed -ContentType 'application/json' -Body '{"textos": ["teste"], "tipo": "query", "dimensao": 1024}'
+$body = @{ model = "hf.co/MongoDB/voyage-4-nano-GGUF:Q8_0"; input = @("Represent the query for retrieving supporting documents: como resolver o erro E-1042?"); dimensions = 1024; options = @{ num_ctx = 8192; num_batch = 8192 } } | ConvertTo-Json -Depth 4
+(Invoke-RestMethod -Method Post -Uri http://localhost:11434/api/embed -ContentType 'application/json' -Body $body).embeddings[0].Count
 ```

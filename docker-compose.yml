@@ -1,11 +1,38 @@
 name: ragdocs
 
-# Dois serviços:
-#   voyage -> serviço de embedding (pasta voyage/, modelo aberto voyage-4-nano rodando local)
+# Serviços:
 #   app    -> API do agente + CLI de ingestão; conecta no Postgres pela rede postgreNet
-#             e no LLM (Ollama no Windows, ou Claude pela API)
+#             e no Ollama do Windows (embedding voyage-4-nano + LLM do agente)
+#   voyage -> OPCIONAL: serviço de embedding na CPU (pasta voyage/). Só sobe com o profile
+#             "voyage" (COMPOSE_PROFILES=voyage) e é usado com EMBEDDING_PROVIDER=voyage.
 services:
+  app:
+    build: .
+    image: ragdocs-app
+    container_name: ragdocs-app
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      EMBEDDINGS_URL: http://voyage:8000
+      # Ollama instalado no Windows (host). Dentro do container, o host é host.docker.internal.
+      OLLAMA_URL: ${OLLAMA_URL_DOCKER:-http://host.docker.internal:11434}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      voyage:
+        condition: service_healthy
+        required: false  # só espera o voyage quando o profile "voyage" está ativo
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - ./documentos:/documentos
+      - ./exemplos:/exemplos:ro
+    networks:
+      - default
+      - postgreNet
+
   voyage:
+    profiles: ["voyage"]
     build: ./voyage
     image: ragdocs-voyage
     container_name: ragdocs-voyage
@@ -25,30 +52,6 @@ services:
       timeout: 10s
       retries: 5
       start_period: 15m
-
-  app:
-    build: .
-    image: ragdocs-app
-    container_name: ragdocs-app
-    restart: unless-stopped
-    env_file: .env
-    environment:
-      EMBEDDINGS_URL: http://voyage:8000
-      # Ollama instalado no Windows (host). Dentro do container, o host é host.docker.internal.
-      OLLAMA_URL: ${OLLAMA_URL_DOCKER:-http://host.docker.internal:11434}
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
-    depends_on:
-      voyage:
-        condition: service_healthy
-    ports:
-      - "127.0.0.1:8000:8000"
-    volumes:
-      - ./documentos:/documentos
-      - ./exemplos:/exemplos:ro
-    networks:
-      - default
-      - postgreNet
 
 networks:
   postgreNet:

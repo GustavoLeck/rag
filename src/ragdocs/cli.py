@@ -45,10 +45,10 @@ def _parse_meta(items: list[str]) -> dict:
 def init() -> None:
     """Cria a extensão pgvector, as tabelas e os índices no banco."""
     from .db import init_schema
-    from .embeddings import EmbeddingClient
+    from .embeddings import make_embedder
 
     model = None
-    client = EmbeddingClient(max_attempts=1)
+    client = make_embedder(max_attempts=1)
     try:
         model = client.info().get("modelo")
     except Exception as exc:
@@ -185,10 +185,10 @@ def buscar(
     k: Annotated[int, typer.Option("-k", help="Quantidade de resultados.")] = 5,
 ) -> None:
     """Busca híbrida direto no banco (sem LLM), para depuração."""
-    from .embeddings import EmbeddingClient
+    from .embeddings import make_embedder
     from .search import hybrid_search
 
-    client = EmbeddingClient()
+    client = make_embedder()
     try:
         hits = hybrid_search(consulta, client, collection=colecao, k=k)
     finally:
@@ -216,9 +216,9 @@ def perguntar(
     from dataclasses import asdict
 
     from .agent import make_agent
-    from .embeddings import EmbeddingClient
+    from .embeddings import make_embedder
 
-    client = EmbeddingClient()
+    client = make_embedder()
     try:
         answer = make_agent(client).ask(pergunta, collection=colecao, conversa_id=conversa)
     finally:

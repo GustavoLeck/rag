@@ -19,7 +19,7 @@ import psycopg
 from .chunking import chunk_markdown
 from .config import get_settings
 from .db import check_embedding_config, connection, set_config, to_pgvector
-from .embeddings import EmbeddingClient
+from .embeddings import EmbeddingClient, make_embedder
 from .extract import ExtractionError, extract
 
 log = logging.getLogger(__name__)
@@ -228,7 +228,7 @@ def embed_pending(
 ) -> EmbedReport:
     """Estágio 2: gera vetores para todos os trechos pendentes."""
     own_client = client is None
-    client = client or EmbeddingClient()
+    client = client or make_embedder()
     report = EmbedReport()
     try:
         with connection() as conn:
@@ -283,7 +283,7 @@ def reembed_all(client: EmbeddingClient | None = None) -> EmbedReport:
     """Troca de modelo/dimensão: zera os vetores, ajusta a coluna e recalcula tudo."""
     settings = get_settings()
     own_client = client is None
-    client = client or EmbeddingClient()
+    client = client or make_embedder()
     try:
         with connection() as conn:
             conn.execute("DROP INDEX IF EXISTS chunks_embedding_hnsw")

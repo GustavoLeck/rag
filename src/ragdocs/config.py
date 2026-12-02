@@ -16,8 +16,14 @@ class Settings(BaseSettings):
     # Banco (Postgres com pgvector)
     database_url: str = "postgresql://localhost:5432/rag"
 
-    # Serviço de embedding (pasta voyage/, modelo voyage-4-nano)
-    embeddings_url: str = "http://localhost:8001"
+    # Embedding: ollama (voyage-4-nano GGUF na GPU) ou voyage (serviço da pasta voyage/, na CPU)
+    embedding_provider: Literal["ollama", "voyage"] = "ollama"
+    embeddings_url: str = "http://localhost:8001"  # serviço voyage/
+    ollama_embedding_model: str = "hf.co/MongoDB/voyage-4-nano-GGUF:Q8_0"
+    ollama_embedding_num_ctx: int = 8192  # o padrão do modelo (32k) reservaria ~6 GB de GPU
+    ollama_embedding_num_gpu: int | None = None  # 0 = roda o embedding na CPU (libera a GPU para o chat)
+    ollama_embedding_query_prefix: str = "Represent the query for retrieving supporting documents: "
+    ollama_embedding_document_prefix: str = "Represent the document for retrieval: "
     embedding_dim: int = 1024  # 256, 512 ou 1024
     embedding_batch_size: int = 32
     embedding_timeout: float = 600.0
@@ -74,6 +80,11 @@ class Settings(BaseSettings):
     @classmethod
     def _empty_is_none(cls, value: str | None) -> str | None:
         return value or None
+
+    @field_validator("ollama_embedding_num_gpu", mode="before")
+    @classmethod
+    def _blank_num_gpu(cls, value):
+        return None if value in ("", None) else value
 
     @property
     def ollama_think_value(self) -> bool | str | None:

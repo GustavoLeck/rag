@@ -26,8 +26,8 @@ from .agent import (
     make_agent,
 )
 from .config import get_settings
-from .db import close_pool, connection, init_schema
-from .embeddings import EmbeddingClient, EmbeddingServiceError
+from .db import SchemaMismatchError, check_embedding_config, close_pool, connection, init_schema
+from .embeddings import EmbeddingServiceError, make_embedder
 from .pipeline import delete_document, embed_pending, ingest_file
 from .search import hybrid_search
 
@@ -41,13 +41,17 @@ _state: dict = {}
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    embedder = EmbeddingClient()
+    embedder = make_embedder()
     model = None
     try:
         model = embedder.info().get("modelo")
     except EmbeddingServiceError as exc:
         log.warning("Serviço de embedding indisponível na inicialização: %s", exc)
-    init_schema(model)
+    try:
+        init_schema(model)
+    except SchemaMismatchError as exc:
+        # A API sobe mesmo assim; o /health avisa até o reembed ser feito.
+        log.error("%s", exc)
     _state["embedder"] = embedder
     _state["agent"] = make_agent(embedder)
     log.info("Provedor do agente: %s", _state["agent"].health())
@@ -121,6 +125,10 @@ def health() -> dict:
     try:
         info = _state["embedder"].info()
         result["embedding"] = f"ok ({info.get('modelo')})"
+        with connection() as conn:
+            check_embedding_config(conn, info.get("modelo"))
+    except SchemaMismatchError as exc:
+        result["embedding"] = f"aviso: {exc}"
     except Exception as exc:
         result["embedding"] = f"erro: {exc}"
     result["llm"] = _state["agent"].health()
